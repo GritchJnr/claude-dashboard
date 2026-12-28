@@ -77,15 +77,20 @@ Click a box for a summary, or open its full details to see what was sent, what c
 - Click a terminal under **You** to switch to its session.
 - Click the **Hooks** heading to see what each hook script does, or **Context** to see which instruction files are included.
 - File names in blue open the file. 📂 shows it in its folder.
+- If you use Headroom, its step shows what it removed from each request:
+
+![What Headroom did to one request](docs/headroom.png)
 
 ### 3D journey
 The same journey as a model you can turn. Each section is a see-through bar, and each step is a small sun inside it. Bigger suns added more text to the conversation. Drag to turn it all the way round, even underneath. Scroll to zoom, right-drag to move, and click a sun for its details. **Text** chooses between a short line saying what is happening now, a name on everything, or no text at all. Pointing at a sun always shows its name.
 
+![The journey in 3D, with a bar for each section](docs/3d.gif)
+
 **Straight line** is a second style, chosen at the top right. Your prompt travels down one road. Files and added context fly in from the left as they join the conversation, and each tool lights up on the right as it is called. A file Claude reads appears once the tool that read it has finished. The prompt grows as the conversation does. It works live, in a replay and for a whole session. Both choices are in Settings too.
 
-**Speed**, at the bottom of the screen, works in 2D and 3D. At ½× or ¼× the journey moves at a steady pace you can follow, however fast the session is running. It shows how many steps behind you are, finishes one prompt before starting the next, and **Catch up** takes you back to the present.
+![The straight line, with files joining on the left and tools on the right](docs/line.gif)
 
-![The journey in 3D](docs/3d.gif)
+**Speed**, at the bottom of the screen, works in 2D and 3D. At ½× or ¼× the journey moves at a steady pace you can follow, however fast the session is running. It shows how many steps behind you are, finishes one prompt before starting the next, and **Catch up** takes you back to the present.
 
 ### Map
 Where everything is hosted, and the traffic between it, for every open session at once. Click a box to see what it's doing now and its latest steps. Click a step to open it in the journey.
