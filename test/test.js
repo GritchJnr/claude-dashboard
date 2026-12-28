@@ -201,3 +201,30 @@ test('what Headroom did is noted once, kept, and holds no text', async () => {
   assert.equal((await new Notes(file).find('10,5,2,7', '')).request.after, 15); assert.equal((await new Notes(file).find('1,1,1,1', '')).request, null);
   assert.ok(!KEY.test('1,2,3')); assert.ok(!KEY.test('../x')); fs.rmSync(dir, { recursive: true });
 });
+test('the plugin notes every event the installer does, and its files are where it says', () => {
+  const root = path.join(__dirname, '..'), { hooks } = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'))), f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), 's.json');
+  fs.writeFileSync(f, '{}'); execFileSync(process.execPath, [path.join(root, 'install-hooks.js')], { env: { ...process.env, CLAUDE_SETTINGS: f } });
+  assert.deepEqual(Object.keys(hooks).sort(), Object.keys(JSON.parse(fs.readFileSync(f)).hooks).sort());
+  for (const h of Object.values(hooks).flat().flatMap(g => g.hooks)) { assert.equal(h.command, 'node'); assert.ok(fs.existsSync(h.args[0].replace('${CLAUDE_PLUGIN_ROOT}', root))); }
+  const read = n => JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', n)));
+  assert.equal(read('marketplace.json').plugins[0].name, read('plugin.json').name);
+});
+test('/dashboard starts one copy in the background, and only its own page or command can stop it', async () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), port = 21000 + process.pid % 20000, url = `http://127.0.0.1:${port}`;
+  const env = { ...process.env, CLAUDE_PLUGIN_DATA: data, CLAUDE_CONFIG_DIR: data, LIFECYCLE_PORT: String(port), LIFECYCLE_NO_BROWSER: '1' }; delete env.LIFECYCLE_DATA;
+  const type = (command_args, more) => { const out = spawnSync(process.execPath, [path.join(__dirname, '..', 'hooks', 'command.js')], { input: JSON.stringify({ command_name: 'prompt-lifecycle:dashboard', command_source: 'plugin', command_args, ...more }), env, encoding: 'utf8', timeout: 20000 }).stdout; return out && JSON.parse(out); };
+  try {
+    assert.equal(type('', { command_name: 'other:dashboard' }), '');
+    const first = type(''); assert.equal(first.decision, 'block'); assert.match(first.reason, new RegExp('localhost:' + port + '$'));
+    assert.equal(type('').reason, first.reason);
+    const about = await (await fetch(url + '/api/about')).json(); assert.equal(about.background, true); assert.ok(!JSON.stringify(about).includes(path.basename(data)));
+    assert.equal((await fetch(url + '/api/quit', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://evil.test' }, body: '{}' })).status, 403);
+  } finally { assert.equal(type('stop').reason, 'The dashboard has stopped.'); }
+  await assert.rejects(fetch(url + '/api/about'));
+});
+test('plan limits from the plugin use a copy that survives updates, and leave other settings alone', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), f = path.join(dir, 's.json'), run = (...a) => execFileSync(process.execPath, [path.join(__dirname, '..', 'open.js'), '--data=' + dir, 'limits', ...a], { env: { ...process.env, CLAUDE_SETTINGS: f }, encoding: 'utf8' }), read = () => JSON.parse(fs.readFileSync(f));
+  fs.writeFileSync(f, '{"theme":"dark"}'); run(); assert.ok(read().statusLine.command.includes(path.basename(dir) + '/usage.js')); assert.equal(read().hooks, undefined);
+  run('off'); assert.deepEqual(read(), { theme: 'dark' });
+  fs.writeFileSync(f, JSON.stringify({ statusLine: { type: 'command', command: 'mine' } })); assert.match(run(), /already/i); run('off'); assert.equal(read().statusLine.command, 'mine');
+});

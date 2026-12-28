@@ -1,0 +1,10 @@
+{
+  "name": "prompt-lifecycle",
+  "displayName": "Prompt lifecycle dashboard",
+  "description": "See what Claude Code does with each prompt, live in your browser: hooks, context, requests, tools, tokens and cost. Type /dashboard to open it.",
+  "author": { "name": "GritchJnr", "url": "https://github.com/GritchJnr" },
+  "homepage": "https://github.com/GritchJnr/claude-dashboard",
+  "repository": "https://github.com/GritchJnr/claude-dashboard",
+  "license": "MIT",
+  "keywords": ["dashboard", "tokens", "cost", "hooks", "visualisation"]
+}

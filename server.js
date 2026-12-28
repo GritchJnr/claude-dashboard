@@ -331,6 +331,8 @@ const server = http.createServer((req, res) => {
   if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']) && req.url.startsWith('/api')) return json({ error: 'Not allowed' }, 403);
   // Besides reading, the page can open files and chat. Browsers always say which site a POST came from, so it must be this one.
   if (req.method === 'POST' && (![`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`].includes(req.headers.origin) || req.headers['content-type'] !== 'application/json')) return json({ error: 'Not allowed' }, 403);
+  // Only for a copy running in the background, which has no window to close.
+  if (req.method === 'POST' && req.url === '/api/quit' && BACKGROUND) { json({ ok: true }); return setTimeout(() => process.exit(), 100); }
   if (req.method === 'POST' && req.url.startsWith('/api/chat/')) return body(req).then(b => json(chatPost(req.url.slice(10), b))).catch(e => json({ error: e.message }, 400));
   if (req.method === 'POST' && req.url === '/api/open') {
     return body(req).then(async b => { const x = find(b.session), said = x && await openFile(x, b); said ? json({ said }) : json({ error: 'That file isn’t there any more' }, 404); }).catch(() => json({ error: 'It couldn’t be opened' }, 400));
@@ -360,6 +362,7 @@ const server = http.createServer((req, res) => {
     if (u.pathname === '/api/chat/info') return json(chatInfo(u.searchParams.get('session')));
     if (u.pathname === '/api/chat/stream') return chatStream(u.searchParams.get('chat'), req, res);
     if (u.pathname === '/api/savings') return savings(u.searchParams.has('change') ? '--change=' + (Number(u.searchParams.get('change')) || 0) : u.searchParams.get('days') === '7' ? 7 : 30).then(json, e => { console.error(e.message); json({ error: 'Could not work out the savings' }, 500); });
+    if (u.pathname === '/api/about') return json({ app: 'prompt-lifecycle', build: BUILD, data: DATA_KEY, background: BACKGROUND, chatting: chat.active() });
     if (u.pathname === '/api/headroom') { const key = u.searchParams.get('key') || ''; return KEY.test(key) ? setupNow().then(d => notes.find(key, d?.origin)).then(json, e => { console.error(e.message); json({ error: 'Could not ask Headroom' }, 500); }) : json({ error: 'Not found' }, 404); }
     if (u.pathname === '/api/limits') return json(limits());
     if (u.pathname === '/api/stats') { const x = find(u.searchParams.get('session')); return x ? json({ ...stats(x), usage: money() }) : json({ error: 'Session not found' }, 404); }
@@ -376,7 +379,12 @@ const server = http.createServer((req, res) => {
 });
 
 // Tells the page when the open session, or the newest session, changes.
+// In the background there is no window to close, so it stops by itself once no page has been open for a while.
+const BACKGROUND = !!process.env.LIFECYCLE_BACKGROUND, QUIET = Number(process.env.LIFECYCLE_QUIET) || 30 * 60e3, { build, key } = require('./open'), BUILD = build(), DATA_KEY = key(path.resolve(path.dirname(EVENTS)));
+let pages = 0, lastPage = Date.now();
+if (BACKGROUND && require.main === module) setInterval(() => { if (pages || chat.active()) lastPage = Date.now(); else if (Date.now() - lastPage > QUIET) process.exit(); }, Math.min(30e3, QUIET / 2)).unref();
 function stream(id, req, res) {
+  pages++; req.on('close', () => { pages--; lastPage = Date.now(); });
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   res.write('retry: 1500\n\n');
   const x = find(id);

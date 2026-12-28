@@ -10,57 +10,55 @@ Claude Code does a lot between your prompt and its answer. It runs hooks, loads 
 - **Watching uses no tokens.** It only calls Claude if you use the chat.
 - **Nothing to install but Node.** There are no packages.
 
-> The pictures here use made-up sessions. Run `node demo.js` to see the same thing yourself.
+> The pictures here use made-up sessions.
 
-**Contents:** [Install](#install) · [What it shows](#what-it-shows) · [How it works](#how-it-works) · [Privacy](#privacy) · [Good to know](#good-to-know) · [Troubleshooting](#troubleshooting)
+**Contents:** [Install](#install) · [Use it](#use-it) · [What it shows](#what-it-shows) · [How it works](#how-it-works) · [Privacy](#privacy) · [Good to know](#good-to-know) · [Troubleshooting](#troubleshooting)
 
 ## Install
 
-You need [Node](https://nodejs.org) 18 or later, and [Claude Code](https://claude.com/claude-code).
+You need [Node](https://nodejs.org) 18 or later, and [Claude Code](https://claude.com/claude-code). Then type this inside Claude Code:
 
-**1. Get the files**
+```
+/plugin install prompt-lifecycle --marketplace GritchJnr/claude-dashboard
+```
+
+If it asks you to, type `/reload-plugins`. Restart any other sessions you have open so they're included. Exact timings, permission waits and why each file was loaded are included, with no settings to edit.
+
+## Use it
+
+| Type in Claude Code | |
+|---|---|
+| `/dashboard` | Starts it in the background and opens it in your browser |
+| `/dashboard stop` | Stops it |
+| `/dashboard limits` | Shows your plan's 5-hour and weekly percentages |
+| `/dashboard limits off` | Turns those off again |
+
+- **No tokens.** The plugin answers these itself, so nothing is sent to Claude. The plugin's one-line description adds about 60 tokens to each session, so you can also just ask Claude to open the dashboard.
+- **No window to keep open.** It stops by itself when no page has been open for 30 minutes.
+- **If another plugin has a `/dashboard`,** type `/prompt-lifecycle:dashboard`.
+- **Plan limits need a status line,** because that's the only place Claude Code shares them. `/dashboard limits` adds one to your `settings.json`, after backing it up. It won't replace one you already have.
+
+**To update it:** type `/plugin`, open the **Marketplaces** tab, choose **gritchjnr**, then **Update marketplace**. You can turn on auto-update there too. The next `/dashboard` opens the new version.
+
+**To remove it:** `/dashboard limits off` if you turned limits on, `/dashboard stop`, then `/plugin uninstall` and choose it from the list. This also deletes what it recorded. Your Claude Code sessions aren't touched.
+
+<details>
+<summary><b>Without the plugin</b></summary>
 
 ```
 git clone https://github.com/GritchJnr/claude-dashboard.git
 cd claude-dashboard
+node open.js
 ```
 
-Or choose **Code → Download ZIP** on GitHub and unzip it.
+- `node open.js stop` stops it. To run it in a window instead, use `start.cmd` on Windows or `sh start.sh` on macOS and Linux.
+- `node demo.js` shows it with made-up sessions, at http://localhost:4518.
+- `node install-hooks.js` adds the live details, and `node install-hooks.js --usage` adds plan limits too. Both back up your `settings.json` first.
+- To remove it, run `node install-hooks.js --remove`, then delete the folder. Do the same before moving it.
 
-**2. Try the demo (optional)**
+**Switching to the plugin?** Run `node install-hooks.js --remove` first, so nothing runs twice.
 
-```
-node demo.js
-```
-
-Open http://localhost:4518. Press Ctrl+C to stop it.
-
-**3. Start it with your own sessions**
-
-| | |
-|---|---|
-| Windows | Double-click `start.cmd` |
-| macOS or Linux | `sh start.sh` |
-
-It opens http://localhost:4517. Send Claude Code a prompt and watch it move.
-
-**4. Add live details (recommended)**
-
-```
-node install-hooks.js
-```
-
-This adds exact timings, permission waits and why each file was loaded. It adds hooks to Claude Code's `settings.json`, after backing it up.
-
-**5. Add your plan's limits (optional)**
-
-```
-node install-hooks.js --usage
-```
-
-This shows your 5-hour and weekly percentages. Claude Code shares them only with a status line, so this adds one. It won't replace a status line you already have.
-
-**To remove it:** run `node install-hooks.js --remove`, then delete the folder. If you want to move the folder, remove the hooks first and add them again afterwards.
+</details>
 
 ## What it shows
 
@@ -150,8 +148,8 @@ Everything as a list: each stage, each request and what filled it, and the files
 ```mermaid
 flowchart LR
   CC[Claude Code] -->|writes| L[Session logs]
-  CC -->|runs| H[Hooks, optional]
-  H -->|write| D[data/events]
+  CC -->|runs| H[Hooks]
+  H -->|write| D[data folder]
   L --> S[server.js]
   D --> S
   S -->|localhost only| B[Your browser]
@@ -159,7 +157,7 @@ flowchart LR
 
 1. Claude Code writes a log of every session in `~/.claude/projects`.
 2. `server.js` watches those logs, and `lib/parse.js` turns them into prompts, requests and steps.
-3. The hooks, if you add them, note the exact moment things happen. They run in the background and store event names, ids and file paths, never prompt text or file contents.
+3. The hooks note the exact moment things happen. They run in the background and store event names, ids and file paths, never prompt text or file contents.
 4. The page updates as new lines appear.
 
 **What happens to a prompt:** prompt → hooks → context → request → thinking → tools → reply. The part from request to tools repeats until Claude is finished. Claude keeps nothing between requests, so the whole conversation is sent each time. That's why long sessions cost more, and why caching matters.
@@ -182,12 +180,14 @@ flowchart LR
 | `server.js` | Reads the logs and serves the page |
 | `public/` | The page: journey, 3D, map, stats, savings and chat |
 | `lib/` | Reading logs, costs, savings, live traffic, setup detection, chat |
-| `hooks/` | The scripts Claude Code runs, if you add them |
-| `install-hooks.js` | Adds or removes the hooks and status line |
+| `.claude-plugin/`, `skills/` | What makes it a plugin, and the `/dashboard` command |
+| `hooks/` | The scripts Claude Code runs |
+| `open.js` | Starts and stops it in the background |
+| `install-hooks.js` | Adds or removes the hooks and status line, without the plugin |
 | `savings.js` | The savings list, in the terminal |
 | `check-setup.js` | The setup check, in the terminal |
 | `demo.js` | The dashboard with made-up sessions |
-| `data/` | Made on your computer. Not part of the project |
+| `data/` | Made on your computer. The plugin keeps it in `~/.claude/plugins/data` instead |
 
 Run the tests with `node --test test/`.
 
@@ -212,9 +212,10 @@ Run the tests with `node --test test/`.
 
 ## Troubleshooting
 
-- **"Port 4517 is in use":** it may already be running, so try http://localhost:4517. To use another port, set `PORT`: `PORT=4600 node server.js`, or in PowerShell `$env:PORT=4600; node server.js`.
+- **"Port 4517 is in use":** it may already be running, so try http://localhost:4517. `/dashboard` picks the next free port by itself. With `node server.js`, set `PORT` to use another.
+- **`/dashboard` isn't found:** type `/reload-plugins`, or start a new session. If it says it didn't start, check that `node --version` works in a terminal.
 - **No sessions appear:** send Claude Code a prompt first. If you keep its files somewhere other than `~/.claude`, set `CLAUDE_CONFIG_DIR` to that folder.
-- **No plan limits:** run `node install-hooks.js --usage`, then send a prompt. They come from Claude Code after its next reply.
+- **No plan limits:** type `/dashboard limits`, then send a prompt. They come from Claude Code after its next reply.
 
 ---
 

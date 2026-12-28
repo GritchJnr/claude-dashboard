@@ -6,7 +6,7 @@ const until = t => { const m = Math.max(0, Math.round((t - Date.now()) / 60000))
 
 function limitMeters(l) {
   const one = (x, name) => { if (!x) return null; const i = h('i'); i.style.width = Math.min(100, x.used) + '%'; return h('div', {}, h('div', { class: 'jl' }, h('span', { class: 'jt' }, name), h('b', { class: 'num' }, Math.round(x.used) + '%')), h('div', { class: 'meterbar', role: 'img', 'aria-label': `${name}: ${Math.round(x.used)}% used` }, i), h('p', { class: 'jm' }, x.resets ? `Resets in ${until(x.resets)}` : '')); };
-  if (!l?.five_hour && !l?.seven_day) return h('p', { class: 'hint' }, l ? 'No current figures. They update when you next use Claude Code.' : 'Not connected yet. Claude Code shares these percentages only with a status line. To add one, run: node install-hooks.js --usage');
+  if (!l?.five_hour && !l?.seven_day) return h('p', { class: 'hint' }, l ? 'No current figures. They update when you next use Claude Code.' : 'Not connected yet. Claude Code shares these percentages only with a status line. To add one, ' + (Rig.d?.dashboard.plugin ? 'type /dashboard limits in Claude Code.' : 'run: node install-hooks.js --usage'));
   return h('div', {}, one(l.five_hour, '5-hour limit'), one(l.seven_day, 'Weekly limit'), h('p', { class: 'jm' }, `From Claude Code, ${new Date(l.at).toLocaleTimeString()}`));
 }
 async function showStats() {

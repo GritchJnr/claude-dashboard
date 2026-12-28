@@ -13,7 +13,7 @@ try {
       'notification_type', 'error', 'command_name']) {
       if (typeof i[k] === 'string') out[k] = i[k].slice(0, 500);
     }
-    const dir = path.join(process.env.LIFECYCLE_DATA || path.join(__dirname, '..', 'data'), 'events');
+    const dir = path.join(process.env.LIFECYCLE_DATA || process.env.CLAUDE_PLUGIN_DATA || path.join(__dirname, '..', 'data'), 'events');
     fs.mkdirSync(dir, { recursive: true });
     fs.appendFileSync(path.join(dir, id + '.jsonl'), JSON.stringify(out) + '\n');
   }

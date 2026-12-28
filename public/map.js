@@ -225,7 +225,7 @@ async function showSetup() {
     st ? h('p', { class: 'jm' }, `Headroom’s own figures since it started: ${nf(st.requests)} requests, ${nf(st.removed)} tokens removed (${(100 * st.removed / (st.before || 1)).toFixed(1)}%), about ${fmt((st.saved || 0) * M.rates[M.cur], 2)} saved. Mode: ${st.mode}.`) : '',
     h('h3', {}, 'Connected tools (MCP)'), ...(linked.length ? linked.map(m => row(m.name.replace(/^plugin_[^_]+_/, ''), [PLACE[m.where], m.host, m.source].filter(Boolean).join(' · '), '', '', 'mcp-' + m.id)) : [none('None found.')]),
     h('h3', {}, 'This dashboard'), row('Live hooks', d.dashboard.hooks ? 'Exact timings and permission waits' : 'To add them, run: node install-hooks.js', d.dashboard.hooks ? '✓ On' : 'Off', d.dashboard.hooks ? 'good' : ''),
-    row('Plan limits', d.dashboard.usage ? 'From Claude Code’s status line' : d.dashboard.statusLine ? 'You already have a status line, so this can’t be added' : 'To add them, run: node install-hooks.js --usage', d.dashboard.usage ? '✓ On' : 'Off', d.dashboard.usage ? 'good' : ''),
+    row('Plan limits', d.dashboard.usage ? 'From Claude Code’s status line' : d.dashboard.statusLine ? 'You already have a status line, so this can’t be added' : (d.dashboard.plugin ? 'To add them, type /dashboard limits in Claude Code' : 'To add them, run: node install-hooks.js --usage'), d.dashboard.usage ? '✓ On' : 'Off', d.dashboard.usage ? 'good' : ''),
     h('p', { class: 'jm' }, `${d.os} · Node ${d.node.replace('v', '')}. This check reads names, addresses and states only, never keys. It contacts only programs on this computer, and a proxy on your own network if your settings use one.`));
 }
 $('setupb').onclick = () => { $('settings').close(); showSetup(); };

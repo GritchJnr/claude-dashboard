@@ -1,0 +1,8 @@
+{
+  "name": "gritchjnr",
+  "description": "Tools for seeing what Claude Code does",
+  "owner": { "name": "GritchJnr" },
+  "plugins": [
+    { "name": "prompt-lifecycle", "source": "./", "description": "See what Claude Code does with each prompt, live in your browser" }
+  ]
+}
