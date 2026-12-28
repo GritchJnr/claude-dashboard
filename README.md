@@ -187,4 +187,4 @@ Run the tests with `node --test test/`.
 
 ---
 
-An independent project, not made or endorsed by Anthropic.
+[MIT licence](LICENSE). An independent project, not made or endorsed by Anthropic.
