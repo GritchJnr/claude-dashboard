@@ -7,7 +7,7 @@ const DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-lifecycle-demo-')), CL
 const sleep = t => new Promise(r => setTimeout(r, t)), json = (f, d) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(d)); };
 // The helper programs stop when this one does, even if it is closed by force.
 const LEAVE = "process.stdin.on('end', () => process.exit()).on('error', () => process.exit()).resume();";
-let ids = 0;
+let ids = 0; const handled = [];
 const uid = p => `${p}-${String(++ids).padStart(5, '0')}`;
 const filler = (what, chars) => (what + '\n').repeat(Math.ceil(chars / (what.length + 1))).slice(0, chars);
 
@@ -49,6 +49,7 @@ class Session {
       const output = 160 + (r.think || '').length + (r.say || '').length + (r.tools || []).length * 110;
       const say = content => this.log({ type: 'assistant', uuid: uid('b'), requestRef: id, thinkingDurationMs: content.type === 'thinking' ? 1800 : undefined,
         message: { model: 'claude-opus-5-6', role: 'assistant', stop_reason: last ? 'end_turn' : 'tool_use', usage: { input_tokens: 4, cache_read_input_tokens: before - lost, cache_creation_input_tokens: added + lost, output_tokens: output }, content: [content] } });
+      const sent = before + added, cut = Math.round(added * 0.12); handled.push({ timestamp: new Date(this.clock).toISOString(), cache_read_tokens: before - lost, cache_write_tokens: added + lost, uncached_input_tokens: 4, output_tokens: output, input_tokens_original: sent + cut, input_tokens_optimized: sent, tokens_saved: cut, optimization_latency_ms: 180 + sent / 200, transforms_applied: ['anthropic:tool_schema_compaction', 'router:bash:lossless_search'] });
       if (r.think) { say({ type: 'thinking', thinking: r.think }); await this.wait(900); }
       if (r.say) { say({ type: 'text', text: r.say }); await this.wait(500); }
       this.ctx = before + added + output;
@@ -102,7 +103,7 @@ const WEATHER = [
 
 // Stands in for a compression proxy, so the map has one to show. It carries no traffic.
 let requests = 214, removed = 486200;
-const proxy = http.createServer((q, r) => { r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(q.url === '/health' ? { service: 'headroom-proxy', status: 'healthy', version: 'demo' } : q.url === '/stats' ? { summary: { api_requests: requests, mode: 'token', compression: { requests_compressed: requests - 30, total_tokens_removed: removed, total_tokens_before: 3120000 }, cost: { total_saved_usd: removed * 2e-6 } } } : {})); });
+const proxy = http.createServer((q, r) => { r.setHeader('Content-Type', 'application/json'); r.end(JSON.stringify(q.url === '/health' ? { service: 'headroom-proxy', status: 'healthy', version: 'demo' } : q.url === '/stats' ? { request_logs: handled, overhead: { average_ms: 240 }, summary: { api_requests: requests, mode: 'token', compression: { requests_compressed: requests - 30, total_tokens_removed: removed, total_tokens_before: 3120000 }, cost: { total_saved_usd: removed * 2e-6 } } } : {})); });
 
 let server, all = [], ended = false;
 function end(code = 0) {
@@ -123,7 +124,7 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) try { process.on(s,
   const past = async (s, list, ago) => { s.clock = now - ago; for (const p of list) { s.clock += p.after || 0; await s.play(p); s.clock += 40e3; } s.state('idle'); };
   await past(c, WEATHER, 170 * 6e4); await past(b, DOCS, 30 * 6e4); await past(a, SHOP, 12 * 6e4);
   // Only what the server needs is passed on, so nothing from your own setup shows up.
-  const env = { CLAUDE_CONFIG_DIR: CLAUDE, LIFECYCLE_DATA: DATA, PORT: String(PORT), PATH: WIN ? [`${process.env.SystemRoot}\\System32`, `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0`].join(';') : '/usr/bin:/bin' };
+  const env = { CLAUDE_CONFIG_DIR: CLAUDE, LIFECYCLE_DATA: DATA, LIFECYCLE_CHAT: 'off', PORT: String(PORT), PATH: WIN ? [`${process.env.SystemRoot}\\System32`, `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0`].join(';') : '/usr/bin:/bin' };
   for (const k of ['SystemRoot', 'TEMP', 'TMP', 'TMPDIR', 'USERPROFILE', 'HOME', 'LANG']) if (process.env[k]) env[k] = process.env[k];
   const leave = path.join(DIR, 'leave.js'); fs.writeFileSync(leave, LEAVE);
   server = spawn(process.execPath, ['--require', leave, path.join(__dirname, 'server.js')], { env, stdio: ['pipe', 'ignore', 'inherit'], windowsHide: true }); server.on('exit', x => end(x || 0));

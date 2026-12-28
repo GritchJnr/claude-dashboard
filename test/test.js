@@ -158,3 +158,46 @@ test('the map keeps the newest finished steps for each place', () => {
   assert.deepEqual(l.map(s => [s.id, s.turn, s.to]), [[4, 2, 'shell'], [3, 1, 'files'], [2, 1, 'shell']]);
   assert.equal(l[0].cmd, 'npm test'); assert.equal(l[1].cmd, '');
 });
+test('before and after compares the same length of time, per prompt', () => {
+  const { compare } = require('../lib/savings'), now = 1e12, day = 864e5;
+  const turn = (id, start, cost) => ({ id, n: 1, kind: 'human', start, title: 'x', events: [{ id: 'q' + id, kind: 'request', ts: start + 1, model: 'claude-sonnet-5-6', input: 1000 * cost, usage: { cached: 1, saved: 1, fresh: 0 }, bill: { read: 0, write: 0, output: cost, total: cost } }] });
+  const r = compare([{ session: 's', title: '', turns: [turn('a', now - 9 * day, 50), turn('b', now - 3 * day, 4), turn('c', now - day, 1), turn('d', now - day / 2, 3)] }], now - 2 * day, now);
+  assert.equal(r.span, 2 * day); assert.equal(r.before.prompts, 1); assert.equal(r.before.perPrompt, 4);      // the one from nine days ago is outside
+  assert.equal(r.after.prompts, 2); assert.equal(r.after.perPrompt, 2); assert.equal(r.after.size, 2000);
+});
+test('chat asks before a tool runs, passes the answer on, and prices each message', async () => {
+  const chat = require('../lib/chat'), f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-')), 'fake.js');
+  fs.writeFileSync(f, `const out = o => console.log(JSON.stringify(o)); let n = 0;
+require('readline').createInterface({ input: process.stdin }).on('line', l => { const o = JSON.parse(l);
+  if (o.type === 'user') { out({ type: 'system', subtype: 'init', session_id: 's1', model: process.argv.join(' ') }); out({ type: 'control_request', request_id: 'r' + n, request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: 'a.txt', content: 'x'.repeat(9000), odd: 'shown' } } }); }
+  if (o.type === 'control_response') { out({ type: 'assistant', message: { content: [{ type: 'text', text: o.response.response.behavior + ' ' + (o.response.response.updatedInput?.file_path || '') }] } }); out({ type: 'result', total_cost_usd: ++n, duration_ms: 1 }); } });`);
+  const c = chat.start({ cwd: os.tmpdir(), command: [process.execPath, f], mode: 'nonsense' }), got = [], until = t => new Promise(ok => { const look = () => (got.some(e => e.t === t) ? ok(got.splice(0)) : setTimeout(look, 10)); look(); });
+  c.listeners.add(e => got.push(e)); c.say('one');
+  const ask = (await until('ask')); assert.match(ask.find(e => e.t === 'start').model, /--permission-mode manual/);      // anything unknown falls back to asking
+  assert.doesNotMatch(ask.find(e => e.t === 'start').model, /dangerously|bypass/);
+  const shown = ask.find(e => e.t === 'ask'); assert.equal(shown.text.length, 9000); assert.match(shown.rest, /shown/);      // all of it
+  assert.equal(c.answer('r0', { allow: false }), true); assert.equal(c.answer('r0', { allow: true }), false);
+  let e = await until('done'); assert.equal(e.find(x => x.t === 'text').text, 'deny '); assert.equal(e.find(x => x.t === 'done').cost, 1);
+  const pid = c.proc.pid, other = { id: 'o', pid: 1, app: 'Zed' }, seen = [other, { id: 's1', pid, app: 'Terminal', shell: 'Bash', version: '9' }], names = l => l.map(r => [r.id, r.app, r.shell]);
+  assert.deepEqual(names(chat.withChats(seen)), [['s1', 'Dashboard chat', ''], ['o', 'Zed', undefined]]); assert.equal(chat.withChats(seen)[0].version, '9'); assert.equal(seen[1].app, 'Terminal');
+  assert.deepEqual(names(chat.withChats([other])), [['s1', 'Dashboard chat', ''], ['o', 'Zed', undefined]]);      // before the setup check has found it
+  c.say('two'); await until('ask'); c.answer('r1', { allow: true }); e = await until('done');
+  assert.equal(e.find(x => x.t === 'text').text, 'allow a.txt'); assert.equal(e.find(x => x.t === 'done').cost, 1);
+  c.close(); await until('end'); assert.deepEqual(chat.withChats([other]), [other]); assert.ok(chat.hasEnded('s1')); assert.ok(!chat.hasEnded('o'));
+});
+test('chat finds Claude Code in its usual folder when PATH leaves it out', () => {
+  const { program } = require('../lib/chat'), home = fs.mkdtempSync(path.join(os.tmpdir(), 'home-')), dir = path.join(home, '.local', 'bin'), exe = path.join(dir, process.platform === 'win32' ? 'claude.exe' : 'claude');
+  fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(exe, '');
+  assert.deepEqual(program(home, ''), [exe]);
+});
+test('what Headroom did is noted once, kept, and holds no text', async () => {
+  const { Notes, KEY } = require('../lib/headroom'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hr-')), file = path.join(dir, 'headroom.jsonl');
+  const log = { timestamp: '2026-01-01T00:00:00Z', cache_read_tokens: 10, cache_write_tokens: 5, uncached_input_tokens: 2, output_tokens: 7, input_tokens_original: 20, input_tokens_optimized: 15, tokens_saved: 5, optimization_latency_ms: 3, transforms_applied: ['x'], messages: 'secret words' };
+  const web = require('http').createServer((q, r) => r.end(JSON.stringify({ request_logs: [log, log], summary: { api_requests: 3, compression: { total_tokens_removed: 5 } } })));
+  await new Promise(ok => web.listen(0, '127.0.0.1', ok));
+  const a = await new Notes(file).find('10,5,2,7', 'http://127.0.0.1:' + web.address().port); web.close();
+  assert.equal(a.request.removed, 5); assert.equal(a.totals.requests, 3);
+  const text = fs.readFileSync(file, 'utf8'); assert.equal(text.trim().split('\n').length, 1); assert.doesNotMatch(text, /secret/);
+  assert.equal((await new Notes(file).find('10,5,2,7', '')).request.after, 15); assert.equal((await new Notes(file).find('1,1,1,1', '')).request, null);
+  assert.ok(!KEY.test('1,2,3')); assert.ok(!KEY.test('../x')); fs.rmSync(dir, { recursive: true });
+});

@@ -14,10 +14,30 @@ const SAVE = {
   repeat: ['🔁', 'Reading the same thing again', 'Claude read the same part of a file again, although it hadn’t edited it and the earlier copy was still in the conversation.', ['Usually small. Shorter conversations help.'], 'without the repeats.'],
 };
 let saveDays = 30, saveAsk = 0;
+// Before and after a change, with the same length of time on each side.
+const localDay = t => { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+async function showChange(box, top, mine) {
+  const day = store.get('changed', localDay(Date.now() - 7 * 864e5)), out = h('div', { role: 'status' }, 'Comparing…');
+  const input = h('input', { type: 'date', value: day, max: localDay(Date.now()), 'aria-label': 'When you made the change', onchange: () => { if (input.value) { store.set('changed', input.value); showSavings(); } } });
+  box.replaceChildren(top(), h('div', { class: 'stbody' }, h('p', {}, 'Pick the day you changed something, such as turning off a plugin or using /clear more. This compares the time since then with the same length of time before it.'), h('div', { class: 'bapick' }, h('b', {}, 'I changed something on'), input, h('button', { onclick: () => { store.set('changed', localDay(Date.now())); showSavings(); } }, 'Today')), out));
+  let d; try { d = await get('/api/savings?change=' + new Date(day + 'T00:00').getTime()); } catch (e) { if (mine === saveAsk) out.replaceChildren(h('p', { class: 'bad' }, e.message)); return; }
+  if (mine !== saveAsk) return;
+  const { before: b, after: a } = d, few = Math.min(a.prompts, b.prompts) < 20, len = d.span < 864e5 ? plural(Math.max(1, Math.round(d.span / 36e5)), 'hour') : plural(Math.round(d.span / 864e5), 'day');
+  const diff = (x, y) => { if (!x && !y) return '–'; if (!x) return 'New'; if (!y) return 'Gone'; if (y / x >= 3) return `↑ ${Math.round(y / x)}× as much`; const p = Math.round(100 * (y - x) / x); return p === 0 ? 'Same' : p < 0 ? `↓ ${-p}% less` : `↑ ${p}% more`; };
+  const row = (n, x, y, f, plain) => { const p = x && y ? (y - x) / x : 0; return h('tr', {}, h('td', {}, n), h('td', { class: 'num' }, f(x)), h('td', { class: 'num' }, f(y)), h('td', { class: 'num' + (few || plain || Math.abs(p) < 0.1 ? '' : p < 0 ? ' good' : ' bad') }, diff(x, y))); };
+  const table = (name, rows) => h('table', { class: 'made ba' }, h('thead', {}, h('tr', {}, h('th', {}, name), h('th', { class: 'num' }, 'Before'), h('th', { class: 'num' }, 'After'), h('th', { class: 'num' }, 'Change'))), h('tbody', {}, rows));
+  const kinds = [...new Set([...Object.keys(b.kinds), ...Object.keys(a.kinds)])].filter(x => SAVE[x]).sort((x, y) => (b.kinds[y] || 0) - (b.kinds[x] || 0));
+  out.replaceChildren(!a.prompts || !b.prompts ? h('p', { class: 'hint' }, a.prompts ? 'There are no prompts before that day to compare with.' : 'No prompts since then yet. Come back after you’ve used Claude Code for a while.') : h('div', {},
+    few ? h('p', { class: 'hint' }, `There are only ${plural(Math.min(a.prompts, b.prompts), 'prompt')} on one side, so don’t read much into this yet. Aim for at least 20.`) : null,
+    h('p', { class: 'soft' }, `${len} on each side`), table('Overall', [row('Prompts from you', b.prompts, a.prompts, nf, true), row('Cost per prompt', b.perPrompt, a.perPrompt, money), row('Requests per prompt', b.steps, a.steps, v => v.toFixed(1), true), row('Tokens sent per request', b.size, a.size, v => k(Math.round(v)))]),
+    h('h3', {}, 'What could be saved, per prompt'), table('Lower is better', kinds.map(x => row(SAVE[x][1], b.kinds[x] || 0, a.kinds[x] || 0, money))),
+    h('p', { class: 'jm' }, 'Different work costs different amounts, so this shows what changed, not why. A big task on one side can outweigh any setting.')));
+}
 async function showSavings() {
   const box = $('savings'), mine = ++saveAsk;
-  const top = () => h('div', { class: 'sthead' }, h('h2', {}, '💡 Savings'), h('div', { class: 'jl' }, h('span', { class: 'seg' }, ...[7, 30].map(d => h('button', { 'aria-pressed': String(d === saveDays), onclick: () => { saveDays = d; showSavings(); } }, `${d} days`))), h('button', { onclick: () => box.close() }, '✕ Close')));
+  const top = () => h('div', { class: 'sthead' }, h('h2', {}, '💡 Savings'), h('div', { class: 'jl' }, h('span', { class: 'seg' }, ...[7, 30, 0].map(d => h('button', { 'aria-pressed': String(d === saveDays), onclick: () => { saveDays = d; showSavings(); } }, d ? `${d} days` : 'Before and after'))), h('button', { onclick: () => box.close() }, '✕ Close')));
   box.replaceChildren(top(), h('p', { class: 'stbody', role: 'status' }, 'Looking through your sessions. This can take a few seconds…')); if (!box.open) box.showModal();
+  if (!saveDays) return showChange(box, top, mine);
   let d; try { d = await get('/api/savings?days=' + saveDays); } catch (e) { if (mine === saveAsk) box.replaceChildren(top(), h('p', { class: 'stbody bad' }, e.message)); return; }
   if (mine !== saveAsk) return;
   const list = d.findings.filter(f => SAVE[f.kind]), most = list[0]?.saving || 1, share = v => { const p = 100 * v / (d.cost || 1); return p < 1 ? 'under 1%' : Math.round(p) + '%'; };

@@ -45,7 +45,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const store = { get: (k, d) => { try { return localStorage.getItem(k) || d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } } };
 const shown = k => store.get('show-' + k, 'yes') === 'yes';
 const M = { cur: store.get('currency', 'GBP'), rates: { USD: 1, GBP: 0.78278, EUR: 0.93502, date: '2026-12-24' } };
-const J = { all: store.get('expand', '') === 'yes', flip: new Set(), id: '', list: [], els: new Map(), len: [], d: '', at: 0, target: 0, L: 0, camera: true, timer: null, speed: 1, hover: null, raf: 0, last: 0, view: store.get('view', 'journey'), auto: 0 };
+const J = { hurry: false, all: store.get('expand', '') === 'yes', flip: new Set(), id: '', list: [], els: new Map(), len: [], d: '', at: 0, target: 0, L: 0, camera: true, timer: null, speed: [0.25, 0.5, 1, 2, 4].includes(Number(store.get('speed', 1))) ? Number(store.get('speed', 1)) : 1, hover: null, raf: 0, last: 0, view: store.get('view', 'journey'), auto: 0 };
 
 const PLANS = { pro: ['Pro', 20], max: ['Max', 100], ultra: ['Ultra', 200], own: ['My own price', 0] };
 M.mode = store.get('mode', 'api'); M.plan = store.get('plan', 'pro'); M.own = Number(store.get('own', 0)) || 0;   // own is in the chosen currency
@@ -76,7 +76,7 @@ function stops(t, live) {
     if (type === 'reply') claudeActs(e, 'wrote');
     let s = out.at(-1);
     if (type === 'end' && s?.type === 'reply') { s.end = e; continue; }
-    if (!(s && s.type === type && s.round === e.round && ['hooks', 'context', 'tools', 'thinking'].includes(type))) s = push(e, type, lane);
+    if (!(s && s.type === type && s.round === e.round && ['hooks', 'context', 'thinking'].includes(type))) s = push(e, type, lane);
     s.items.push(e);
     const c = (e.cost || 0) + (e.agent?.cost || 0);
     s.cost += c; cost += c; written += e.usage?.output || 0;
@@ -102,9 +102,24 @@ function unfold(n, on) { on ? S.shut.delete(n) : S.shut.add(n); refresh(); }
 
 const line = (icon, text, extra, cls = '') => h('div', { class: 'jl ' + cls }, h('span', { class: 'ji', 'aria-hidden': 'true' }, icon), h('span', { class: 'jt' }, text), extra ? h('span', { class: 'jx num' }, extra) : null);
 const toolName = n => n.replace(/^mcp__(.+?)__(.+)$/, (_, a, b) => `${b} (${a.replace(/_/g, ' ')})`);
+// What a tool is working on: its file, or a short description.
+const toolWhat = e => { const f = e.files?.[0]; return f && f.how !== 'guessed' ? String(f.path).split(/[\\/]/).filter(Boolean).pop() || '' : e.detail || ''; };
+// What is happening at a step, in a few words, with a detail if there is one.
+const DOING = { Read: 'Reading', Edit: 'Editing', MultiEdit: 'Editing', NotebookEdit: 'Editing', Write: 'Writing', Grep: 'Searching', Glob: 'Finding files' };
+function sayOf(s, n) {
+  const e = n?.e || s.items[0], what = toolWhat(e), cut = x => (x.length > 60 ? x.slice(0, 59) + '…' : x);
+  if (n?.kind === 'page') return [`Adding ${n.text} to the conversation`, ''];
+  if (s.type === 'tools') {
+    if (e.asked && e.status === 'running' && J.live) return ['Waiting for your permission', cut(what)];
+    const [a, b] = e.agent ? ['Using a subagent', e.agent.type] : DOING[e.tool] ? (['Grep', 'Glob'].includes(e.tool) ? [DOING[e.tool], what] : [`${DOING[e.tool]} ${what || 'a file'}`, '']) : { Bash: ['Running a command', what], PowerShell: ['Running a command', what], WebFetch: ['Opening a web page', what], WebSearch: ['Searching the web', what] }[e.tool] || (e.tool ? ['Using ' + toolName(e.tool), what] : [e.label, '']);
+    return [a, cut((e.status === 'error' ? 'Failed · ' : '') + b)];
+  }
+  if (s.type === 'context') { const names = s.items.flatMap(x => (x.files?.length ? x.files.map(f => toolWhat({ files: [f] })) : [x.label])); return ['Adding to the conversation', cut(names.join(', '))]; }
+  return [{ prompt: 'Your prompt', hooks: 'Running hooks', request: `Sending request ${e.round} to Claude`, via: `Passing through ${proxyOn()?.name || 'the proxy'}`, thinking: 'Claude is thinking', note: 'Claude sent an update', side: 'Side request', chose: 'Claude chose a tool', wrote: 'Claude is writing', working: 'Claude is working', reply: 'Claude replied' }[s.type] || title(s), ''];
+}
 const title = s => {
   const e = s.items[0], n = s.items.length, bad = s.items.some(x => x.status === 'error') ? '✕ ' : '';
-  if (s.type === 'tools') return s.items.some(x => x.asked && x.status === 'running') && J.live ? '✋ Needs your permission' : bad + (n > 1 ? `${n} tool steps` : e.agent ? `Subagent: ${e.agent.type}` : toolName(e.tool || e.label));
+  if (s.type === 'tools') return s.items.some(x => x.asked && x.status === 'running') && J.live ? '✋ Needs your permission' : bad + (e.agent ? `Subagent: ${e.agent.type}` : toolName(e.tool || e.label));
   if (s.type === 'fold') return `${plural(s.turn.stats.requests, 'request')}, ${plural(s.turn.stats.tools, 'tool')}`;
   if (s.type === 'via') return proxyOn()?.name || 'Proxy';
   if (s.type === 'prompt' && S.data.chapters) return `${s.turn.n}. ${s.turn.title}`;
@@ -113,7 +128,7 @@ const title = s => {
 };
 const aside = s => {
   const e = s.items[0];
-  if (J.live && s.id === J.list.at(-1)?.id && ['working', 'tools'].includes(s.type)) { const r = s.type === 'working' ? e : s.items.find(x => x.status === 'running'); if (r) return h('span', { class: 'tick num', 'data-since': r.started || r.ts }); }
+  if (J.live && (s.type === 'tools' || (s.type === 'working' && s.id === J.list.at(-1)?.id))) { const r = s.type === 'working' ? e : s.items.find(x => x.status === 'running'); if (r) return h('span', { class: 'tick num', 'data-since': r.started || r.ts }); }
   if (s.type === 'fold') return money(s.cost);
   if (s.type === 'request') return e.made ? '+' + k(e.made.added.tokens) : '';
   const total = s.items.reduce((a, x) => a + (x.ms || 0), 0);
@@ -181,7 +196,9 @@ function buildJourney() {
   new ResizeObserver(() => { if (J.view !== 'journey' || !J.list.length) return; const docked = J.L === J.len[J.at]; layout(); if (docked) J.L = J.len[J.at]; wake(); }).observe(view);
   setInterval(() => { for (const el of document.querySelectorAll('.tick')) el.textContent = ' ' + dur(Math.max(0, Math.round((Date.now() - el.dataset.since) / 1000) * 1000)); }, 500);
 }
-const choose = (s, id = s.items[0].id) => { S.sel = id; S.stage = null; render(); };
+// The proxy step carries the same request as the step before it, so it goes by its own id.
+const picked = s => (s.type === 'via' ? s.id === S.sel : s.items.some(e => e.id === S.sel));
+const choose = (s, id = s.type === 'via' ? s.id : s.items[0].id) => { S.sel = id; S.stage = null; render(); };
 function hideTip() { J.hover = null; if ($('tip')) $('tip').hidden = true; }
 function placeTip() {
   const s = J.hover?.get(), tip = $('tip');
@@ -227,14 +244,15 @@ function renderJourney(d, t) {
       J.els.set(s.id, c); $('cards').append(dot, el);
     }
     c.s = s;
-    const busy = live && i === now, sig = JSON.stringify([s.items.map(e => [e.status, e.text?.length, e.ms, e.usage, e.asked, e.agent, e.label, e.files?.length]), busy, isOpen(s), M.cur, M.mode, M.plan, M.own, M.rates.month, !!s.end, s.items.flatMap(e => (e.files || []).map(f => d.onDisk[f.path])), s.turn.durationMs, s.turn.folded, !!d.chapters, s.type === 'fold' && s.cost]);
+    const busy = live && (i === now || (s.type === 'tools' && s.items[0].status === 'running')), sig = JSON.stringify([s.items.map(e => [e.status, e.text?.length, e.ms, e.usage, e.asked, e.agent, e.label, e.files?.length]), busy, isOpen(s), M.cur, M.mode, M.plan, M.own, M.rates.month, !!s.end, s.items.flatMap(e => (e.files || []).map(f => d.onDisk[f.path])), s.turn.durationMs, s.turn.folded, !!d.chapters, s.type === 'fold' && s.cost]);
     if (sig !== c.sig) { c.sig = sig; fillStop(c, s, live); }
     c.el.classList.toggle('busy', busy);
-    c.el.classList.toggle('sel', s.items.some(e => e.id === S.sel));
+    c.el.classList.toggle('sel', picked(s));
   });
   for (const [k2, c] of J.els) if (!keep.has(k2)) { c.el.remove(); c.dot.remove(); J.els.delete(k2); }
   layout();
-  if (fresh) {
+  if (fresh && J.fromStart) { J.at = J.L = 0; J.target = now; J.jump = true; }
+  else if (fresh) {
     // A brand new prompt starts at the top. Opening one part-way through joins it near the end.
     J.at = J.target = live ? (Date.now() - t.start < 15000 ? 0 : Math.max(0, now - 2)) : now;
     J.L = J.len[J.at]; J.target = now; J.jump = true;
@@ -245,6 +263,7 @@ function renderJourney(d, t) {
     if (docked) J.L = J.len[J.at];
     if (!J.timer && atEnd) J.target = now;
   }
+  J.fromStart = false;
   renderDock(d, t);
   wake(); Space.sync();
 }
@@ -252,7 +271,7 @@ function renderJourney(d, t) {
 function fillStop(c, s, live) {
   const open_ = s.type !== 'fold' && isOpen(s);
   c.head.setAttribute('aria-expanded', open_);
-  c.head.replaceChildren(h('b', {}, s.lane === 'request' || s.lane === 'hooks' ? null : swatch({ you: s.type === 'prompt' ? 'prompts' : 'claude', context: 'context', tools: 'results', claude: 'claude' }[s.lane]), title(s)), h('span', { class: 'jx num' }, aside(s)), h('span', { class: 'chev', 'aria-hidden': 'true' }, open_ ? '▾' : '▸'));
+  c.head.replaceChildren(h('b', {}, s.lane === 'request' || s.lane === 'hooks' ? null : swatch({ you: s.type === 'prompt' ? 'prompts' : 'claude', context: 'context', tools: 'results', claude: 'claude' }[s.lane]), title(s), s.type === 'tools' && toolWhat(s.items[0]) ? h('small', { title: s.items[0].detail || '' }, toolWhat(s.items[0])) : null), h('span', { class: 'jx num' }, aside(s)), h('span', { class: 'chev', 'aria-hidden': 'true' }, open_ ? '▾' : '▸'));
   c.inner.hidden = !open_;
   c.inner.replaceChildren(...(open_ ? [...body(s, live).flat(4).filter(Boolean), h('button', { class: 'more', onclick: () => choose(s) }, 'Full details →')] : []));
   c.el.classList.toggle('open', open_);
@@ -306,7 +325,13 @@ function frame(now) {
   const dt = Math.min(0.05, J.last ? (now - J.last) / 1000 : 0.016); J.last = now;
   const goal = J.len[J.target] || 0, gap = goal - J.L;
   if (calm.matches) J.L = goal;
-  else if (gap) { const step = Math.max(300 * J.speed, Math.abs(gap) * 1.7) * dt; J.L = Math.abs(gap) <= step ? goal : J.L + Math.sign(gap) * step; }
+  else if (gap > 0 && J.speed < 1 && !J.hurry) {
+    // Slowed down: a steady pace, however far ahead the session is.
+    let i = 0; while (i < J.len.length - 2 && J.len[i + 1] <= J.L) i++;
+    const next = J.list[i + 1], things = next?.type === 'context' ? Math.min(4, next.items.reduce((a, e) => a + Math.max(1, e.files?.length || 0), 0)) : 1;
+    J.L = Math.min(goal, J.L + ((J.len[i + 1] - J.len[i]) || 300) / (1.5 / J.speed * things) * dt);
+  } else if (gap) { const step = Math.max(300 * J.speed, Math.abs(gap) * 1.7) * dt; J.L = Math.abs(gap) <= step ? goal : J.L + Math.sign(gap) * step; }
+  if (J.L === goal) { J.hurry = false; if (gap) caughtUp(); }
   let at = 0;
   for (let i = 0; i < J.len.length; i++) if (J.len[i] <= J.L + 0.5) at = i;
   const total = J.len.at(-1) || 1, track = $('track'), p = track.getPointAtLength(J.L);
@@ -334,13 +359,25 @@ function frame(now) {
 }
 
 function pause() { clearInterval(J.timer); J.timer = null; }
-function travel(i) { J.target = Math.max(0, Math.min(J.list.length - 1, i)); J.camera = true; renderDock(S.data, S.data.turn); wake(); }
+// Slowed down, the journey can fall behind a live session. It finishes one prompt before starting the next.
+const behind = () => J.view === 'journey' && J.speed < 1 && !calm.matches && J.L < (J.len.at(-1) || 0) - 0.5;
+const slowly = () => S.follow && J.speed < 1 && !S.agent && !S.whole && J.view === 'journey' && !calm.matches && !!S.data?.turn && J.id.startsWith(S.session + '|');
+function caughtUp() {
+  if (!S.follow || J.speed >= 1) return;
+  clearTimeout(J.rest);
+  J.rest = setTimeout(() => { if (!S.follow || behind()) return; if (S.next && S.next !== S.session) { const id = S.next; S.next = ''; open(id); } else if (S.data?.turns?.length > S.turn) refresh(); }, 1500);
+}
+function catchUp() { J.hurry = true; J.camera = true; J.target = J.list.length - 1; if (S.next && S.next !== S.session) { const id = S.next; S.next = ''; return open(id); } if (S.data.turns.length > S.turn && S.follow && !S.whole) { S.newest = true; refresh(); } wake(); renderDock(S.data, S.data.turn); }
+const SPEEDS = [0.25, 0.5, 1, 2, 4], speedName = v => ({ 0.25: '¼×', 0.5: '½×' }[v] || v + '×');
+function setSpeed(v) { J.speed = v; store.set('speed', v); $('speed').value = v; if (J.timer) { clearInterval(J.timer); keepGoing(); } if (S.data?.turn && J.list.length) renderDock(S.data, S.data.turn); if (!behind()) caughtUp(); wake(); }
+// With auto, the journey is moving by itself rather than being sent somewhere.
+function travel(i, auto) { J.hurry = !auto; J.target = Math.max(0, Math.min(J.list.length - 1, i)); J.camera = true; renderDock(S.data, S.data.turn); wake(); }
 function replayJourney() {
   if (J.timer) { pause(); return renderDock(S.data, S.data.turn); }
   if (J.at >= J.list.length - 1) { J.at = J.target = 0; J.L = 0; J.jump = true; }
   J.camera = true;
-  const go = () => { if (J.target >= J.list.length - 1) { if (J.L === J.len[J.target]) nextPrompt(); } else if (J.L === J.len[J.target]) travel(J.target + 1); };
-  J.timer = setInterval(go, 1500 / J.speed);
+  const go = () => { if (J.target >= J.list.length - 1) { if (J.L === J.len[J.target]) nextPrompt(); } else if (J.L === J.len[J.target]) travel(J.target + 1, true); };
+  J.go = go; keepGoing();
   renderDock(S.data, S.data.turn); wake();
 }
 // At the end of a prompt, a replay carries on with the next one.
@@ -348,6 +385,7 @@ async function nextPrompt() {
   pause();
   if (S.replay && !S.data.chapters && !S.agent && S.turn < S.data.turns.length) { await open(S.session, { turn: S.turn + 1 }); fromTop(); } else renderDock(S.data, S.data.turn);
 }
+function keepGoing() { J.timer = setInterval(J.go, J.speed < 1 ? 200 : 1500 / J.speed); }
 function fromTop() { if (!S.replay || !J.list.length) return; J.at = J.target = 0; J.L = 0; J.jump = true; replayJourney(); }
 async function startReplay(id) {
   $('picker').close(); pause(); setFollow(false); S.replay = true;
@@ -366,8 +404,9 @@ function renderDock(d, t) {
     h('div', { class: 'dg' }, d.agent ? b('jback', 'Back to the main conversation', '← Main', () => open(S.session, S.back || {})) : null,
       b('jprev', 'Previous prompt', '«', () => turnTo(cur.n - 1), cur.n <= 1), h('span', { class: 'num' }, `Prompt ${cur.n} of ${d.turns.length}`), b('jnext', 'Next prompt', '»', () => turnTo(cur.n + 1), cur.n >= d.turns.length),
       whole ? b('jfold', cur.folded ? 'Show every step of this prompt' : 'Tuck this prompt’s steps away', cur.folded ? 'Show steps' : 'Hide steps', () => unfold(cur.n, cur.folded)) : null),
-    S.replay ? h('div', { class: 'dg' }, b('jp', 'Previous stop', '‹', () => { pause(); travel(J.target - 1); }, J.target <= 0), b('jplay', J.timer ? 'Pause' : 'Play', J.timer ? '⏸ Pause' : '▶ Play', replayJourney), b('jn', 'Next stop', '›', () => { pause(); travel(J.target + 1); }, J.target >= n - 1),
-      b('jspeed', 'Playback speed', J.speed + '×', () => { J.speed = J.speed === 4 ? 1 : J.speed * 2; if (J.timer) { pause(); replayJourney(); } else renderDock(d, t); })) : '',
+    S.replay ? h('div', { class: 'dg' }, b('jp', 'Previous stop', '‹', () => { pause(); travel(J.target - 1); }, J.target <= 0), b('jplay', J.timer ? 'Pause' : 'Play', J.timer ? '⏸ Pause' : '▶ Play', replayJourney), b('jn', 'Next stop', '›', () => { pause(); travel(J.target + 1); }, J.target >= n - 1)) : '',
+    h('div', { class: 'dg' }, b('jslow', 'Slower', '−', () => setSpeed(SPEEDS[SPEEDS.indexOf(J.speed) - 1]), J.speed === SPEEDS[0]), h('span', { class: 'num', title: J.speed < 1 ? `About ${1.5 / J.speed} seconds for each step` : J.speed === 1 ? 'Keeps up with the session' : '' }, `Speed ${speedName(J.speed)}`), b('jfast', 'Faster', '+', () => setSpeed(SPEEDS[SPEEDS.indexOf(J.speed) + 1]), J.speed === SPEEDS.at(-1)),
+      S.follow && behind() ? [h('span', { class: 'soft num' }, plural(Math.max(1, J.list.length - 1 - J.at), 'step') + ' behind'), b('jnow', 'Catch up with the session', 'Catch up', catchUp)] : null),
     !shown('costs') ? '' : h('div', { class: 'dg meter', title: costNote() },
       h('span', {}, h('b', { class: 'num' }, about + k(s.ctx)), ' tokens'), h('span', {}, h('b', { class: 'num' }, about + money(s.total)), ' this prompt', extra(s.total) == null ? null : h('small', { class: 'soft' }, ` + ~${money(extra(s.total))} background`)), h('span', { class: 'soft' }, h('span', { class: 'num' }, money(d.sessionCost)), d.agent ? ' this subagent' : ' session')));
   if (shown('key')) $('dock').append(h('div', { class: 'keys' }, h('span', {}, 'Colours:'), PARTS.map(([p, n]) => h('span', {}, swatch(p), n))));
@@ -385,11 +424,12 @@ function priceControls() {
 }
 // Choices that don't apply to the chosen layout stay in place, greyed out, with the reason.
 function layoutButtons() {
-  const flat = J.view !== 'journey';
+  const flat = J.view !== 'journey', road = store.get('path3', '') === 'line';
+  $('ps').setAttribute('aria-pressed', !road); $('pl').setAttribute('aria-pressed', road); $('texts').value = store.get('text3', 'now'); $('speed').value = J.speed;
   for (const [id, on] of [['vj', !flat], ['vm', J.view === 'map'], ['vd', J.view === 'details'], ['v2', !J.space], ['v3', J.space]]) $(id).setAttribute('aria-pressed', !!on);
-  for (const [row, why] of [['dimrow', flat && 'Journey only'], ['scope', flat && 'Journey only'], ['openrow', flat ? 'Journey only' : J.space && '2D only']]) {
+  for (const [row, why] of [['dimrow', flat && 'Journey only'], ['scope', flat && 'Journey only'], ['openrow', flat ? 'Journey only' : J.space && '2D only'], ['pathrow', flat ? 'Journey only' : !J.space && '3D only'], ['textrow', flat ? 'Journey only' : !J.space && '3D only']]) {
     $(row).classList.toggle('na', !!why); $(row).querySelector('small').textContent = why || '';
-    for (const x of $(row).querySelectorAll('button, input')) x.disabled = !!why;
+    for (const x of $(row).querySelectorAll('button, input, select')) x.disabled = !!why;
   }
 }
 function setDim(d3) { J.space = d3; store.set('dim', d3 ? '3d' : '2d'); setView('journey'); }
@@ -414,6 +454,10 @@ $('vj').onclick = () => setView('journey');
 $('vm').onclick = () => { pause(); setView('map'); };
 $('v2').onclick = () => setDim(false);
 $('v3').onclick = () => setDim(true);
+$('ps').onclick = () => Space.setLine(false);
+$('pl').onclick = () => Space.setLine(true);
+$('texts').onchange = e => Space.setText(e.target.value);
+$('speed').onchange = e => setSpeed(Number(e.target.value));
 $('vd').onclick = () => { pause(); setView('details'); };
 $('currency').value = M.cur;
 $('currency').onchange = e => { M.cur = e.target.value; store.set('currency', M.cur); if (S.data) render(); };
@@ -429,7 +473,7 @@ for (const c of document.querySelectorAll('[data-show]')) {
 $('openall').checked = J.all;
 $('openall').onchange = e => { J.all = e.target.checked; J.flip.clear(); store.set('expand', J.all ? 'yes' : ''); if (S.data) render(); };
 $('setb').onclick = () => { priceControls(); $('settings').showModal(); };
-$('reset').onclick = () => { try { for (const k of ['theme', 'view', 'dim', 'whole', 'currency', 'mode', 'plan', 'own', 'expand', 'show-limits', 'show-costs', 'show-background', 'show-key', 'hidden']) localStorage.removeItem(k); } catch { /* private mode */ } location.reload(); };
+$('reset').onclick = () => { try { for (const k of ['theme', 'view', 'dim', 'path3', 'text3', 'speed', 'whole', 'currency', 'mode', 'plan', 'own', 'expand', 'show-limits', 'show-costs', 'show-background', 'show-key', 'hidden']) localStorage.removeItem(k); } catch { /* private mode */ } location.reload(); };
 // Choosing a session to replay.
 function listSessions() {
   const q = $('find').value.trim().toLowerCase(), list = S.sessions.filter(s => s.turns !== 0 && `${s.title} ${s.folder}`.toLowerCase().includes(q));

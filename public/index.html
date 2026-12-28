@@ -11,6 +11,7 @@
 <script src="map.js" defer></script>
 <script src="stats.js" defer></script>
 <script src="savings.js" defer></script>
+<script src="chat.js" defer></script>
 </head>
 <body>
 <header>
@@ -18,6 +19,7 @@
   <div id="what"><span id="badge"></span> <span id="sname"></span></div>
   <span id="now" role="status"></span>
   <button id="follow" hidden>● Back to live</button>
+  <button id="chatb" aria-pressed="false">💬 Chat</button>
   <button id="statsb">📊 Stats</button>
   <button id="savingsb">💡 Savings</button>
   <button id="replayb">▶ Replay</button>
@@ -37,6 +39,16 @@
   </section>
   <aside id="side" aria-label="Details"></aside>
 </main>
+<aside id="chat" aria-label="Chat with Claude" hidden>
+  <div class="chhead"><h2>💬 Chat</h2><span><button id="chnew" hidden>+ New</button> <button id="chx">✕ Close</button></span></div>
+  <div id="chlog" role="log"><p id="chempty" class="soft">Ask Claude something and watch it travel through the journey.</p></div>
+  <p id="chwait" class="jm" role="status" hidden>Claude is working…</p>
+  <div id="chopts"><select id="chwhere" aria-label="Where to chat"></select>
+    <select id="chmode" aria-label="Permissions"><option value="ask">Ask me before changes</option><option value="plan">Plan only</option><option value="edits">Allow file edits</option></select>
+    <select id="chmodel" aria-label="Model"><option value="">Your usual model</option><option value="haiku">Haiku</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select></div>
+  <p id="chnote" class="jm"></p>
+  <div class="chrow"><textarea id="chtext" rows="3" maxlength="15000" placeholder="Message Claude" aria-label="Message Claude"></textarea><div><button id="chsend">Send</button><button id="chstop" hidden>■ Stop</button></div></div>
+</aside>
 <div id="toast" role="status" hidden></div>
 <dialog id="settings" class="panel" aria-labelledby="sett">
   <div class="sthead"><h2 id="sett">⚙ Settings</h2><button id="setx">✕ Close</button></div>
@@ -45,7 +57,10 @@
     <label class="set">Theme <select id="theme"><option value="auto">Match my computer</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     <div class="set">Layout <span class="seg"><button id="vj">Journey</button><button id="vm">Map</button><button id="vd">Details</button></span></div>
     <div class="set sub" id="dimrow"><span>Journey style <small></small></span><span class="seg"><button id="v2">2D</button><button id="v3">3D</button></span></div>
+    <div class="set sub" id="pathrow"><span>3D style <small></small></span><span class="seg"><button id="ps">Sections</button><button id="pl">Straight line</button></span></div>
+    <label class="set sub" id="textrow"><span>Text in 3D <small></small></span><select id="texts"><option value="now">What’s happening now</option><option value="all">Name everything</option><option value="none">None</option></select></label>
     <div class="set sub" id="scope"><span>Show <small></small></span><span class="seg"><button id="one">One prompt</button><button id="all">Whole session</button></span></div>
+    <label class="set sub">Journey speed <select id="speed"><option value="0.25">¼× · 6 seconds a step</option><option value="0.5">½× · 3 seconds a step</option><option value="1">1× · keep up with the session</option><option value="2">2×</option><option value="4">4×</option></select></label>
     <h3>Costs</h3>
     <label class="set">Currency <select id="currency"><option value="GBP">£ GBP</option><option value="USD">$ USD</option><option value="EUR">€ EUR</option></select></label>
     <label class="set">Show costs as <select id="mode"><option value="api">API prices</option><option value="plan">Share of my subscription</option></select></label>

@@ -1,11 +1,12 @@
 // Prompt lifecycle dashboard. Reads Claude Code's logs; never writes to them.
 const http = require('http'), fs = require('fs'), path = require('path'), os = require('os');
 const { spawn, execFile } = require('child_process');
-const { derive, slim, imagesOf } = require('./lib/parse'), cost = require('./lib/cost'), prices = require('./update-prices'), setup = require('./lib/setup'), opener = require('./lib/open'), detect = require('./lib/detect'), { traffic, history } = require('./lib/live');
+const { derive, slim, imagesOf } = require('./lib/parse'), cost = require('./lib/cost'), prices = require('./update-prices'), setup = require('./lib/setup'), opener = require('./lib/open'), chat = require('./lib/chat'), detect = require('./lib/detect'), { traffic, history } = require('./lib/live');
 const PORT = Number(process.env.PORT) || 4517;
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 const ROOT = path.join(CLAUDE, 'projects');
 const EVENTS = path.join(process.env.LIFECYCLE_DATA || path.join(__dirname, 'data'), 'events');
+const { Notes, KEY } = require('./lib/headroom'), notes = new Notes(path.join(path.dirname(EVENTS), 'headroom.jsonl'));
 const stat = f => { try { return fs.statSync(f); } catch { return null; } };
 const list = d => { try { return fs.readdirSync(d); } catch { return []; } };
 
@@ -235,9 +236,9 @@ function lookAt(x) {
 async function live(log) {
   const s = await setupNow(), now = Date.now(), all = sessions(), used = new Map();
   if (!s) return { sessions: [], connectors: [] };
-  const open = detect.openSessions(new Map()).filter(o => s.running.some(r => r.pid === o.pid) || now - o.updated < 30000).map(o => ({ ...o, ...(({ app, shell }) => ({ app, shell }))(s.running.find(r => r.pid === o.pid) || o) }));
+  const open = chat.withChats(detect.openSessions(new Map()).filter(o => s.running.some(r => r.pid === o.pid) || now - o.updated < 30000).map(o => ({ ...o, ...(({ app, shell }) => ({ app, shell }))(s.running.find(r => r.pid === o.pid) || o) })));
   // Older versions keep no record of open sessions, so fall back to logs that are being written.
-  for (const x of all.slice(0, 10)) if (now - x.s.mtimeMs < 120e3 && !open.some(o => o.id === x.id)) open.push({ id: x.id, folder: '', app: 'Claude Code', shell: '' });
+  for (const x of all.slice(0, 10)) if (now - x.s.mtimeMs < 120e3 && !chat.hasEnded(x.id) && !open.some(o => o.id === x.id)) open.push({ id: x.id, folder: '', app: 'Claude Code', shell: '' });
   const out = open.map(o => {
     const x = all.find(a => a.id === o.id);
     if (!x) return { id: o.id, title: '', folder: o.folder, app: o.app, shell: o.shell, state: 'idle', active: [], recent: [] };
@@ -262,6 +263,47 @@ async function upkeep() {
   if (Date.now() - pricesAt > 864e5) { pricesAt = Date.now() - 864e5 + 3600e3; try { await prices.update(); pricesAt = Date.now(); cost.reload(); spent.clear(); } catch (e) { console.error('Prices not updated: ' + e.message); } }
   if (!scanning && Date.now() - (stat(USAGE)?.mtimeMs || 0) > 180e3) { scanning = true; spawn(process.execPath, [path.join(__dirname, 'scan.js')], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true }).on('close', () => { scanning = false; }).on('error', () => { scanning = false; }); }
 }
+// Chatting. Claude may only start in a folder it has already been used in, and always asks the person where it would in a terminal.
+const CHAT = process.env.LIFECYCLE_CHAT !== 'off';
+const isDir = d => !!d && !setup.isNetwork(d) && !!stat(d)?.isDirectory();
+function chatFolders() {
+  const out = new Map();
+  for (const x of sessions().slice(0, 200)) { const d = describe(x.file, x.s).cwd; if (d && !out.has(d.toLowerCase()) && isDir(d)) out.set(d.toLowerCase(), { path: d, name: path.basename(d) || d }); if (out.size >= 25) break; }
+  return [...out.values()];
+}
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const openNow = id => detect.openSessions(new Map()).some(o => o.id === id && alive(o.pid));
+function chatInfo(id) {
+  if (!CHAT) return { ready: false, why: 'Chat is turned off here.', folders: [] };
+  const ready = !!chat.program(), x = id && find(id), cwd = x && describe(x.file, x.s).cwd; let session = null;
+  if (x && isDir(cwd)) {
+    const d = load(x), q = d.turns.flatMap(t => t.events).filter(e => e.kind === 'request' && e.usage).at(-1), expired = !q || Date.now() - (q.lastReply || q.ts) > 60 * 60e3;
+    session = { id: x.id, title: d.title, cwd, open: openNow(x.id), tokens: q ? q.input + q.usage.output : 0, expired, cost: q ? cost.costOf(q.model, { fresh: 0, cached: 0, saved: q.input, output: 0 }) : 0 };
+  }
+  return { ready, why: ready ? '' : 'Claude Code wasn’t found on this computer.', folders: chatFolders(), session };
+}
+function chatPost(what, b) {
+  if (!CHAT) throw Error('Chat is turned off here.');
+  const text = String(b.text || '').trim(), c = b.chat && chat.get(b.chat);
+  if (what === 'start') {
+    if (!text) throw Error('Write a message first.');
+    if (!chat.MODELS.includes(b.model || '') || !Object.hasOwn(chat.MODES, b.mode || 'ask')) throw Error('That option isn’t available.');
+    const x = b.session && find(b.session), cwd = x ? describe(x.file, x.s).cwd : chatFolders().find(f => f.path === b.folder)?.path;
+    if (!isDir(cwd)) throw Error('That folder isn’t available.');
+    const n = chat.start({ cwd, session: x?.id, fork: !!x && openNow(x.id), model: b.model, mode: b.mode }); n.say(text); return { chat: n.id };
+  }
+  if (!c || c.over) throw Error('This chat has closed.');
+  if (what === 'send') { if (!text) throw Error('Write a message first.'); if (c.busy) throw Error('Claude is still working.'); c.say(text); }
+  else if (what === 'answer') { const a = b.answers && typeof b.answers === 'object' ? Object.fromEntries(Object.entries(b.answers).map(([q, v]) => [q, String(v)])) : undefined; if (!c.answer(b.id, { allow: b.allow === true, answers: a })) throw Error('That question has already been answered.'); }
+  else if (what === 'stop') c.stop(); else if (what === 'close') c.close(); else throw Error('Not found');
+  return { ok: true };
+}
+function chatStream(id, req, res) {
+  const c = chat.get(id); res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+  if (!c) return res.end('event: gone\ndata: {}\n\n');
+  const send = e => res.write(`data: ${JSON.stringify(e)}\n\n`);
+  c.log.forEach(send); c.listeners.add(send); req.on('close', () => c.listeners.delete(send));
+}
 // Finding savings reads every recent log, so it runs apart from the server, once at a time for each period.
 const saves = new Map();
 function savings(days) {
@@ -278,7 +320,7 @@ function money() {
 }
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
-const PAGES = { '/': 'index.html', '/app.js': 'app.js', '/journey.js': 'journey.js', '/stats.js': 'stats.js', '/space.js': 'space.js', '/map.js': 'map.js', '/savings.js': 'savings.js', '/style.css': 'style.css' };
+const PAGES = { '/': 'index.html', '/app.js': 'app.js', '/journey.js': 'journey.js', '/stats.js': 'stats.js', '/space.js': 'space.js', '/map.js': 'map.js', '/savings.js': 'savings.js', '/chat.js': 'chat.js', '/style.css': 'style.css' };
 const server = http.createServer((req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'");
@@ -287,9 +329,10 @@ const server = http.createServer((req, res) => {
   // Your logs are private: answer only this computer, and only its own page (not another website open in the browser).
   if (![`127.0.0.1:${PORT}`, `localhost:${PORT}`].includes(req.headers.host)) return json({ error: 'Not allowed' }, 403);
   if (req.headers['sec-fetch-site'] && !['same-origin', 'none'].includes(req.headers['sec-fetch-site']) && req.url.startsWith('/api')) return json({ error: 'Not allowed' }, 403);
-  // The one thing the page can ask for besides reading. Browsers always say which site a POST came from, so it must be this one.
+  // Besides reading, the page can open files and chat. Browsers always say which site a POST came from, so it must be this one.
+  if (req.method === 'POST' && (![`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`].includes(req.headers.origin) || req.headers['content-type'] !== 'application/json')) return json({ error: 'Not allowed' }, 403);
+  if (req.method === 'POST' && req.url.startsWith('/api/chat/')) return body(req).then(b => json(chatPost(req.url.slice(10), b))).catch(e => json({ error: e.message }, 400));
   if (req.method === 'POST' && req.url === '/api/open') {
-    if (![`http://127.0.0.1:${PORT}`, `http://localhost:${PORT}`].includes(req.headers.origin) || req.headers['content-type'] !== 'application/json') return json({ error: 'Not allowed' }, 403);
     return body(req).then(async b => { const x = find(b.session), said = x && await openFile(x, b); said ? json({ said }) : json({ error: 'That file isn’t there any more' }, 404); }).catch(() => json({ error: 'It couldn’t be opened' }, 400));
   }
   if (req.method !== 'GET') return json({ error: 'Read only' }, 405);
@@ -313,8 +356,11 @@ const server = http.createServer((req, res) => {
     }
     if (u.pathname === '/api/rates') return getRates().then(r => json({ ...r, ...money() }));
     if (u.pathname === '/api/live') return live(u.searchParams.has('log')).then(json, e => { console.error(e); json({ error: 'Could not read the open sessions' }, 500); });
-    if (u.pathname === '/api/setup') return setupNow(u.searchParams.has('fresh')).then(d => (d ? json({ ...d, origin: undefined, mcp: [...d.mcp].map(([id, m]) => ({ id, ...m })), running: d.running.map(({ pid, cwd, ...r }) => r) }) : json({ error: 'Could not check the setup' }, 500)));
-    if (u.pathname === '/api/savings') return savings(u.searchParams.get('days') === '7' ? 7 : 30).then(json, e => { console.error(e.message); json({ error: 'Could not work out the savings' }, 500); });
+    if (u.pathname === '/api/setup') return setupNow(u.searchParams.has('fresh')).then(d => (d ? json({ ...d, origin: undefined, mcp: [...d.mcp].map(([id, m]) => ({ id, ...m })), running: chat.withChats(d.running.filter(r => alive(r.pid))).map(({ pid, cwd, ...r }) => r) }) : json({ error: 'Could not check the setup' }, 500)));
+    if (u.pathname === '/api/chat/info') return json(chatInfo(u.searchParams.get('session')));
+    if (u.pathname === '/api/chat/stream') return chatStream(u.searchParams.get('chat'), req, res);
+    if (u.pathname === '/api/savings') return savings(u.searchParams.has('change') ? '--change=' + (Number(u.searchParams.get('change')) || 0) : u.searchParams.get('days') === '7' ? 7 : 30).then(json, e => { console.error(e.message); json({ error: 'Could not work out the savings' }, 500); });
+    if (u.pathname === '/api/headroom') { const key = u.searchParams.get('key') || ''; return KEY.test(key) ? setupNow().then(d => notes.find(key, d?.origin)).then(json, e => { console.error(e.message); json({ error: 'Could not ask Headroom' }, 500); }) : json({ error: 'Not found' }, 404); }
     if (u.pathname === '/api/limits') return json(limits());
     if (u.pathname === '/api/stats') { const x = find(u.searchParams.get('session')); return x ? json({ ...stats(x), usage: money() }) : json({ error: 'Session not found' }, 404); }
     if (u.pathname === '/api/hooks') { const x = find(u.searchParams.get('session')); return json(x ? setup.hooks(load(x).cwd) : []); }
@@ -356,6 +402,11 @@ function stream(id, req, res) {
 
 if (require.main === module) {
   server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is in use. The dashboard may already be running: http://localhost:${PORT}` : e.message); process.exit(1); });
-  server.listen(PORT, '127.0.0.1', () => console.log(`Prompt lifecycle dashboard: http://localhost:${PORT}`));
+  process.on('exit', chat.closeAll); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit());
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`Prompt lifecycle dashboard: http://localhost:${PORT}`);
+    // Headroom forgets quickly, so note what it did while it still knows.
+    setupNow(); setInterval(() => { if (found?.origin) notes.collect(found.origin).catch(() => {}); }, 8000).unref();
+  });
 }
 module.exports = { sessions, view, load, records };

@@ -7,7 +7,7 @@ Claude Code does a lot between your prompt and its answer. It runs hooks, loads 
 ![A prompt travelling through hooks, requests, Claude and tools](docs/journey.gif)
 
 - **Runs on your computer.** It reads the logs Claude Code already keeps and never changes them.
-- **Uses no tokens.** It never calls Claude.
+- **Watching uses no tokens.** It only calls Claude if you use the chat.
 - **Nothing to install but Node.** There are no packages.
 
 > The pictures here use made-up sessions. Run `node demo.js` to see the same thing yourself.
@@ -79,7 +79,11 @@ Click a box for a summary, or open its full details to see what was sent, what c
 - File names in blue open the file. 📂 shows it in its folder.
 
 ### 3D journey
-The same journey as a model you can turn. Each section is a see-through bar, and each step is a small sun inside it. Bigger suns added more text to the conversation. Drag to turn, scroll to zoom, right-drag to move, and click a sun for its details.
+The same journey as a model you can turn. Each section is a see-through bar, and each step is a small sun inside it. Bigger suns added more text to the conversation. Drag to turn it all the way round, even underneath. Scroll to zoom, right-drag to move, and click a sun for its details. **Text** chooses between a short line saying what is happening now, a name on everything, or no text at all. Pointing at a sun always shows its name.
+
+**Straight line** is a second style, chosen at the top right. Your prompt travels down one road. Files and added context fly in from the left as they join the conversation, and each tool lights up on the right as it is called. A file Claude reads appears once the tool that read it has finished. The prompt grows as the conversation does. It works live, in a replay and for a whole session. Both choices are in Settings too.
+
+**Speed**, at the bottom of the screen, works in 2D and 3D. At ½× or ¼× the journey moves at a steady pace you can follow, however fast the session is running. It shows how many steps behind you are, finishes one prompt before starting the next, and **Catch up** takes you back to the present.
 
 ![The journey in 3D](docs/3d.gif)
 
@@ -112,6 +116,18 @@ Click **💡 Savings** for a ranked list of where tokens and money could be save
 ![Where tokens could be saved](docs/savings.png)
 
 It uses fixed rules on your own logs, so it costs no tokens. The estimates overlap, so don't add them together. It can see what something cost, but not whether it was worth it. For the same list in the terminal, run `node savings.js`.
+
+**Before and after** shows whether a change helped. Pick the day you changed something, and it compares the time since then with the same length of time before it, per prompt. In the terminal, use `node savings.js --change=2027-01-15`.
+
+### Chat
+Click **💬 Chat** to talk to Claude Code from the page and watch each prompt travel through the journey. Start in any folder you've used Claude Code in before, or continue the session you're looking at. If that session is open in a terminal, you continue in a copy.
+
+- **It uses your plan or API credit**, like any Claude Code session, with your own login, settings and hooks.
+- **It asks before acting.** When Claude Code needs permission, the page shows exactly what it wants to do, with **Allow once** and **Don't allow**. Anything your settings already allow runs without asking, as in a terminal. There is no option to skip permissions.
+- **Stop** ends a reply early. A chat closes after 10 quiet minutes, and your next message picks it up again.
+- While it's open, the chat is listed under **You** as **Dashboard chat**.
+
+To turn chat off, set `LIFECYCLE_CHAT=off` before starting the dashboard.
 
 ### Details
 Everything as a list: each stage, each request and what filled it, and the files used. You can also look inside a subagent's separate conversation.
@@ -159,8 +175,8 @@ flowchart LR
 | | |
 |---|---|
 | `server.js` | Reads the logs and serves the page |
-| `public/` | The page: journey, 3D, map and stats |
-| `lib/` | Reading logs, costs, live traffic, setup detection |
+| `public/` | The page: journey, 3D, map, stats, savings and chat |
+| `lib/` | Reading logs, costs, savings, live traffic, setup detection, chat |
 | `hooks/` | The scripts Claude Code runs, if you add them |
 | `install-hooks.js` | Adds or removes the hooks and status line |
 | `savings.js` | The savings list, in the terminal |
@@ -176,7 +192,9 @@ Run the tests with `node --test test/`.
 
 - The server only answers your own computer. The page shows your full conversations, so don't open its port to others.
 - It goes online for two things: Anthropic's pricing page and exchange rates. Nothing about you is sent.
+- Chat runs the Claude Code on your computer, which sends your messages to Claude as it does in a terminal. Only this page can start one, and only in folders you've already used. Claude Code doesn't show its "do you trust this folder" question here, so be careful with folders you don't trust.
 - The setup check never shows keys or passwords. It looks up the addresses of your connected tools to work out where they're hosted. It only contacts programs on your computer, and a proxy on your own network if your settings use one.
+- If you use Headroom, the dashboard asks it every few seconds what it did to recent requests, and keeps the token counts in `data/headroom.jsonl`. No conversation text is kept.
 - Clicking a file name opens it only if that session mentions it. Anything that could be a program is shown in its folder, never run.
 - **Never share the `data` folder.** It holds your file paths, session ids and spending. Git already ignores it.
 

@@ -52,6 +52,7 @@ async function open(id, { agent = '', turn = 0 } = {}) {
   stop();
   const moved = id !== S.session;
   if (moved) { S.hooks = null; S.shut = new Set(); }
+  S.next = '';
   Object.assign(S, { session: id, agent, turn, sel: null, stage: null, step: -1, known: new Set() });
   if (moved) listen();
   await refresh();
@@ -59,7 +60,9 @@ async function open(id, { agent = '', turn = 0 } = {}) {
 async function refresh() {
   const mine = ++S.asked;
   const whole = inWhole();
-  const q = new URLSearchParams({ session: S.session, turn: whole || (S.follow && !S.agent) ? 0 : S.turn });
+  // Slowed down, stay on this prompt until its journey is finished, then go on to the next one.
+  const slow = slowly() && !S.newest, was = S.turn; S.newest = false;
+  const q = new URLSearchParams({ session: S.session, turn: slow && (behind() || S.data.turns.length > was) ? was + (behind() ? 0 : 1) : whole || (S.follow && !S.agent) ? 0 : S.turn });
   if (whole) { q.set('whole', 1); q.set('shut', [...S.shut].join()); }
   if (S.agent) q.set('agent', S.agent);
   if (J.view === 'map' && S.data) return;
@@ -68,6 +71,7 @@ async function refresh() {
     if (mine !== S.asked) return;         // a newer request has replaced this one
     const newTurn = S.data?.turn?.id !== d.turn?.id;
     if (newTurn) { stop(); S.known = new Set(); S.step = -1; S.sel = null; }
+    if (newTurn && slow && d.turn?.n > was) J.fromStart = true;
     S.data = d; S.turn = d.turn?.n || 0;
     render(newTurn);
   } catch (e) { if (mine === S.asked) $('now').replaceChildren(h('span', { class: 'bad' }, e.message === 'Failed to fetch' ? 'The dashboard server isn’t running' : e.message)); }
@@ -83,8 +87,9 @@ function listen() {
   S.es.addEventListener('change', () => { showLimits(); clearTimeout(wait); wait = setTimeout(refresh, inWhole() ? 500 : 60); });
   S.es.addEventListener('newest', async e => {
     const { id } = JSON.parse(e.data);
+    if (id && Date.now() - Rig.at > 15000 && !Rig.d?.running.some(r => r.id === id)) loadRig(true).catch(() => {});      // a terminal opened since the last look
     await loadSessions();
-    if (S.follow && id && id !== S.session) open(id);
+    if (S.follow && id && id !== S.session && !S.pin) { if (slowly() && behind()) S.next = id; else open(id); }
   });
   S.es.onerror = () => $('now').replaceChildren(h('span', { class: 'bad' }, 'Lost connection. Trying again…'));
 }
@@ -250,11 +255,12 @@ function hookList(d, only) {
 const block = (title, text) => (text ? [h('h3', {}, title), h('pre', {}, text)] : []);
 const rows = list => h('table', {}, h('tbody', {}, list.filter(r => r[1] != null && r[1] !== '').map(([a, b]) => h('tr', {}, h('td', {}, a), h('td', { class: 'num' }, b)))));
 function renderSide(d, t) {
-  if (S.sel) t = turnWith(S.sel);
-  const side = $('side'), e = t.events.find(x => x.id === S.sel), stage = S.stage && STAGES.find(s => s[0] === S.stage);
-  const key = `${e?.id || ''}|${S.stage || ''}`, top = side.dataset.for === key ? side.scrollTop : 0;
+  const via = /^via-/.test(S.sel || ''), id = via ? S.sel.slice(4) : S.sel;
+  if (S.sel) t = turnWith(id);
+  const side = $('side'), e = t.events.find(x => x.id === id), stage = S.stage && STAGES.find(s => s[0] === S.stage);
+  const key = `${S.sel || ''}|${S.stage || ''}`, top = side.dataset.for === key ? side.scrollTop : 0;
   side.dataset.for = key;
-  side.replaceChildren(...(e ? eventDetail(d, e) : stage ? stageDetail(d, t, stage) : overview(d, t)));
+  side.replaceChildren(...(e ? (via ? viaDetail(e) : eventDetail(d, e)) : stage ? stageDetail(d, t, stage) : overview(d, t)));
   side.scrollTop = top;
 }
 const close = () => h('button', { 'data-key': 'close', onclick: () => { S.sel = S.stage = null; render(); } }, J.view === 'journey' ? '✕ Close' : '← Turn overview');
@@ -262,6 +268,31 @@ function stageDetail(d, t, [id, ico, name, about]) {
   return [h('section', {}, close()), h('section', {}, h('h2', {}, `${ico} ${name}`), h('p', { class: 'jm' }, id === 'prompt' ? 'You' : ['think', 'reply'].includes(id) ? 'Done by Claude, the AI model' : 'Done by Claude Code, on your computer'), h('p', {}, about)),
     ...(id === 'hooks' ? hookList(d) : id === 'context' ? filesInside(d, t) : []),
     h('section', {}, h('h3', {}, 'In this turn'), rows(visible().filter(x => x.stage === id).map(x => [x.label, dur(x.ms) || clock(x.ts)])))];
+}
+// What the proxy did to one request. Headroom says; other proxies don't.
+const DID = [[/tool_schema_compaction/, 'Shortened the tool definitions'], [/small_result_verbatim/, 'Left short command output as it was'], [/excluded:tool/, 'Skipped tool results it is set not to touch'], [/noop/, 'Found nothing to shorten'], [/lossless/, 'Shortened text without losing anything']];
+function viaNote(e) {
+  const u = e.usage; if (!u) return null;
+  const key = [u.cached, u.saved, u.fresh, u.output].join(), all = S.via ||= new Map(), old = all.get(key);
+  if (!old || (!old.request && Date.now() - old.at > 15000)) {
+    all.set(key, { ...old, at: Date.now(), wait: !old });
+    get('/api/headroom?key=' + key).then(x => all.set(key, { ...x, at: Date.now() }), () => all.set(key, { at: Date.now(), failed: true })).then(() => { if (S.sel === 'via-' + e.id) render(); });
+  }
+  return all.get(key);
+}
+function viaDetail(e) {
+  const p = proxyOn(), head = (...more) => [h('section', {}, close()), h('section', {}, h('h2', {}, `🗜️ ${p?.name || 'Proxy'}`), ...more)];
+  if (!p) return head(h('p', {}, 'No proxy is in use now.'));
+  const out = head(h('p', {}, p.about + '.'), h('button', { onclick: () => { S.sel = e.id; render(); } }, 'See the request it carried →')), note = p.name === 'Headroom' ? viaNote(e) : null, r = note?.request, t = note?.totals, pc = (a, b) => (b ? ` (${(100 * a / b).toFixed(1)}%)` : '');
+  const say = x => h('p', { class: 'soft' }, x);
+  out.push(h('section', {}, h('h3', {}, 'What it did to this request'), ...(r ? [
+    rows([['Before', nf(r.before) + ' tokens'], ['After', nf(r.after) + ' tokens'], ['Removed', nf(r.removed) + ' tokens' + pc(r.removed, r.before)], ['Time it added', dur(r.ms)]]),
+    r.did.length ? [h('h3', {}, 'Its steps'), rows([...r.did.reduce((m, x) => { const n = DID.find(([re]) => re.test(x))?.[1] || x; return m.set(n, (m.get(n) || 0) + 1); }, new Map())].map(([n, c]) => [n, c > 1 ? c + ' times' : 'once']))] : null,
+    h('p', { class: 'hint' }, 'These are Headroom’s own counts. They leave some things out, so they are lower than the totals Claude reports.')]
+    : [say(p.name !== 'Headroom' ? `${p.name} doesn’t tell this dashboard what it does to each request.` : !e.usage ? 'The figures appear once Claude has responded.' : note.wait ? 'Asking Headroom…' : note.failed ? 'Couldn’t get this. If you have just updated the dashboard, close its window and run start.cmd (or start.sh) again.' : 'There is no record of this request. Headroom only remembers its last 10, so the dashboard notes them as they happen. It can’t show requests from before it started doing that, or from while it was closed.')])));
+  if (t) out.push(h('section', {}, h('h3', {}, 'Since Headroom started'), rows([['Requests', nf(t.requests)], ['Requests it shortened', nf(t.compressed) + pc(t.compressed, t.requests)], ['Tokens removed', nf(t.removed) + pc(t.removed, t.before)], ['Saved, by its own estimate', fmt(t.saved * M.rates[M.cur], 2)], ['Time added, on average', dur(t.ms)], ['Mode', t.mode]])));
+  out.push(h('section', {}, h('h3', {}, 'Where it is'), rows([['Type', p.kind], ['Hosted on', PLACE[p.where]], ['Address', p.host], ['Version', p.version], ['Status', p.up == null ? null : p.up ? 'Healthy' : 'Not healthy'], ['Passes requests to', p.upstream]]), h('p', { class: 'hint' }, 'From your setup now. Older prompts may have taken another route.')));
+  return out;
 }
 function eventDetail(d, e) {
   const s = STAGES.find(x => x[0] === e.stage), out = [h('section', {}, close()), h('section', {}, h('h2', {}, `${ICON[e.stage]} ${e.label}`), e.detail && e.kind !== 'reply' && e.kind !== 'note' && e.kind !== 'prompt' ? h('p', { class: 'path' }, e.detail) : '', h('p', { class: 'hint' }, s[3]))];
@@ -303,3 +334,5 @@ async function start() {
   try { await loadSessions(); if (S.sessions[0]) await open(S.sessions[0].id); else $('now').textContent = 'No Claude Code sessions found'; }
   catch { $('now').textContent = 'The dashboard server isn’t running'; }
 }
+// The page updates itself but the server doesn't, so a new page can be talking to an old server.
+addEventListener('load', () => { if (typeof chatShow === 'undefined') $('chatb').onclick = () => { const t = $('toast'); t.textContent = 'The dashboard was updated. Close its window and run start.cmd (or start.sh) again to use chat.'; t.className = 'bad'; t.hidden = false; setTimeout(() => { t.hidden = true; }, 8000); }; });
