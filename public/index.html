@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prompt lifecycle</title>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+<script src="space.js" defer></script>
+<script src="journey.js" defer></script>
+<script src="map.js" defer></script>
+<script src="stats.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Prompt lifecycle</h1>
+  <div id="what"><span id="badge"></span> <span id="sname"></span></div>
+  <span id="now" role="status"></span>
+  <button id="follow" hidden>● Back to live</button>
+  <button id="statsb">📊 Stats</button>
+  <button id="replayb">▶ Replay</button>
+  <button id="setb">⚙ Settings</button>
+</header>
+<button id="limits" title="Your plan’s usage limits. Click for more." hidden></button>
+<main>
+  <div id="journey"></div>
+  <div id="map"></div>
+  <nav id="turns" aria-label="Turns"></nav>
+  <section id="flow">
+    <div id="crumb"></div>
+    <div id="top"></div>
+    <div id="pipe"></div>
+    <div id="player"></div>
+    <div id="rounds"></div>
+  </section>
+  <aside id="side" aria-label="Details"></aside>
+</main>
+<div id="toast" role="status" hidden></div>
+<dialog id="settings" class="panel" aria-labelledby="sett">
+  <div class="sthead"><h2 id="sett">⚙ Settings</h2><button id="setx">✕ Close</button></div>
+  <div class="stbody">
+    <h3>Appearance</h3>
+    <label class="set">Theme <select id="theme"><option value="auto">Match my computer</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <div class="set">Layout <span class="seg"><button id="vj">Journey</button><button id="vm">Map</button><button id="vd">Details</button></span></div>
+    <div class="set sub" id="dimrow"><span>Journey style <small></small></span><span class="seg"><button id="v2">2D</button><button id="v3">3D</button></span></div>
+    <div class="set sub" id="scope"><span>Show <small></small></span><span class="seg"><button id="one">One prompt</button><button id="all">Whole session</button></span></div>
+    <h3>Costs</h3>
+    <label class="set">Currency <select id="currency"><option value="GBP">£ GBP</option><option value="USD">$ USD</option><option value="EUR">€ EUR</option></select></label>
+    <label class="set">Show costs as <select id="mode"><option value="api">API prices</option><option value="plan">Share of my subscription</option></select></label>
+    <label class="set">My plan <select id="plan"><option value="pro">Pro $20</option><option value="max">Max $100</option><option value="ultra">Ultra $200</option><option value="own">My own price</option></select></label>
+    <label class="set">What I pay per month <input id="own" type="number" min="0" step="0.01"></label>
+    <p class="jm" id="costnote"></p>
+    <h3>On the screen</h3>
+    <label class="set">Plan limits <input type="checkbox" data-show="limits"></label>
+    <label class="set">Tokens and cost <input type="checkbox" data-show="costs"></label>
+    <label class="set">Estimate for background calls <input type="checkbox" data-show="background"></label>
+    <label class="set">Colour key <input type="checkbox" data-show="key"></label>
+    <label class="set" id="openrow"><span>Boxes start open <small></small></span><input type="checkbox" id="openall"></label>
+    <h3>My setup</h3>
+    <div class="set">How Claude Code is set up here <button id="setupb">🔍 Check</button></div>
+    <div class="setend"><span class="jm">Saved automatically in this browser.</span><button id="reset">Reset to defaults</button></div>
+  </div>
+</dialog>
+<dialog id="setup" class="panel" aria-labelledby="setupt">
+  <div class="sthead"><h2 id="setupt">🔍 Your setup</h2><button id="setupx">✕ Close</button></div>
+  <div class="stbody"></div>
+</dialog>
+<dialog id="picker" class="panel" aria-labelledby="pickt">
+  <div class="sthead"><h2 id="pickt">▶ Replay a session</h2><button id="pickx">✕ Close</button></div>
+  <div class="stbody"><input id="find" type="search" placeholder="Search by name or folder" aria-label="Search sessions" autofocus><div id="found"></div></div>
+</dialog>
+<dialog id="stats" aria-label="Session stats"></dialog>
+<dialog id="big" aria-label="Picture"><button id="bigx" autofocus>✕ Close</button><img alt=""><p></p></dialog>
+</body>
+</html>

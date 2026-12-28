@@ -1,0 +1,149 @@
+// node --test test/
+const test = require('node:test'), assert = require('node:assert'), fs = require('fs'), os = require('os'), path = require('path');
+const { execFileSync, spawnSync } = require('child_process');
+const { derive, guessFiles } = require('../lib/parse');
+const at = s => new Date(1e12 + s * 1000).toISOString();
+const usage = { input_tokens: 10, cache_read_input_tokens: 80, cache_creation_input_tokens: 10, output_tokens: 5 };
+const log = [
+  { type: 'user', uuid: 'u1', promptId: 'p1', origin: { kind: 'human' }, timestamp: at(0), message: { content: 'read it' } },
+  { type: 'attachment', uuid: 'a1', timestamp: at(0), attachment: { type: 'instructions', files: [{ path: 'C:\\x\\CLAUDE.md', content: 'hi' }] }, rendered: [{ content: 'hi' }] },
+  { type: 'api-request-shape', shapeHash: 's', systemChars: 100, system: 'x', tools: [{ name: 'Read', chars: 100 }] },
+  { type: 'api-request', id: 'r1', shapeHash: 's', querySource: 'repl_main_thread', timestamp: at(1), params: { model: 'm' } },
+  { type: 'assistant', uuid: 'b1', requestRef: 'r1', timestamp: at(2), message: { stop_reason: 'tool_use', usage, content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.js' } }] } },
+];
+const rest = [
+  { type: 'user', uuid: 'u2', timestamp: at(4), message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'body' }] } },
+  { type: 'api-request', id: 'r2', shapeHash: 's', querySource: 'repl_main_thread', timestamp: at(5), params: { model: 'm' } },
+  { type: 'assistant', uuid: 'b2', requestRef: 'r2', timestamp: at(6), message: { stop_reason: 'end_turn', usage, content: [{ type: 'text', text: 'done' }] } },
+];
+test('a whole turn runs from prompt to done, in rounds', () => {
+  const [t] = derive([...log, ...rest]).turns;
+  assert.deepEqual(t.events.map(e => [e.round, e.stage]), [[1, 'prompt'], [1, 'context'], [1, 'request'], [1, 'tools'], [2, 'request'], [2, 'reply'], [2, 'done']]);
+  assert.equal(t.status, 'done');
+  assert.equal(t.events[2].input, 100);
+  assert.deepEqual(t.files.map(f => f.hows), [{ loaded: 1 }, { read: 1 }]);
+});
+test('an unfinished turn reports the running tool and a permission wait', () => {
+  assert.equal(derive(log).turns[0].now.text, 'Running Read');
+  const ask = { hook_event_name: 'PermissionRequest', tool_name: 'Read', prompt_id: 'p1', ts: 1e12 + 2500 };
+  assert.equal(derive(log, [ask]).turns[0].now.text, 'Waiting for permission: Read');
+});
+test('file guesses skip links and heredoc text', () => {
+  assert.deepEqual(guessFiles("cat src/a.js https://x.com/b.js > ~/out.json <<'E'\nnot/this.js\nE\n"), ['src/a.js', '~/out.json']);
+});
+test('the installer keeps other hooks, does not duplicate, and undoes itself', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), f = path.join(dir, 'settings.json');
+  const original = { model: 'opus', hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'mine' }] }] } };
+  fs.writeFileSync(f, JSON.stringify(original));
+  const run = (...a) => execFileSync(process.execPath, [path.join(__dirname, '..', 'install-hooks.js'), ...a], { env: { ...process.env, CLAUDE_SETTINGS: f }, encoding: 'utf8' });
+  run();
+  assert.equal(JSON.parse(fs.readFileSync(f)).hooks.UserPromptSubmit.length, 2);
+  assert.match(run(), /No change/);
+  run('--remove');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f)), original);
+});
+test('the hook stores no prompt text, prints nothing and survives bad input', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), emit = path.join(__dirname, '..', 'hooks', 'emit.js');
+  const run = input => spawnSync(process.execPath, [emit], { input, env: { ...process.env, LIFECYCLE_DATA: dir }, encoding: 'utf8' });
+  const r = run(JSON.stringify({ session_id: 'abc', hook_event_name: 'UserPromptSubmit', prompt: 'SECRET', tool_input: { a: 'SECRET' } }));
+  assert.equal(r.status, 0); assert.equal(r.stdout, '');
+  assert.ok(!fs.readFileSync(path.join(dir, 'events', 'abc.jsonl'), 'utf8').includes('SECRET'));
+  assert.equal(run('not json').status, 0);
+});
+test('costs match a total recorded by Claude Code, and unknown models have no price', () => {
+  const { costOf } = require('../lib/cost');
+  assert.equal(costOf('claude-opus-5-5', { fresh: 2, cached: 0, saved: 39703, output: 40 }).toFixed(6), '0.318432');
+  assert.equal(costOf('some-other-model', { fresh: 1, cached: 0, saved: 0, output: 0 }), null);
+});
+test('tokens are exact at a response and estimated in between', () => {
+  const [t] = derive([...log, ...rest]).turns, [prompt, , req, tool] = t.events;
+  assert.ok(prompt.est); assert.equal(req.ctx, 100); assert.ok(!req.est); assert.ok(tool.ctx > 105);
+});
+test('a request splits into earlier, added and written, and adds up', () => {
+  const big = { ...usage, cache_read_input_tokens: 100, cache_creation_input_tokens: 40 };
+  const more = structuredClone([...log, ...rest]); for (const r of more) if (r.message) r.message.model = 'claude-opus-5-6'; more.at(-1).message.usage = big;
+  const [a, b] = derive(more).turns[0].events.filter(e => e.kind === 'request').map(e => e.made);
+  assert.equal(a.first, true); assert.equal(a.added.tokens, 100);
+  assert.equal(b.earlier.tokens, 100); assert.equal(b.added.tokens, 50); assert.equal(b.output.tokens, 5);
+  assert.ok(Math.abs(b.earlier.cost + b.added.cost + b.output.cost - b.total) < 1e-12);
+  assert.deepEqual(b.added.items.map(x => x.label), ['Claude’s last output', 'Result: Read · a.js']);
+  assert.deepEqual(b.added.items.map(x => x.group), ['claude', 'results']);
+  assert.deepEqual(a.added.items.map(x => x.group), ['system', 'tools', 'prompts', 'context']);
+  assert.deepEqual(derive(more).turns[0].included.map(f => f.how), ['loaded', 'read']);
+});
+test('prices are read from the pricing page, and a changed page is refused', () => {
+  const { parse } = require('../update-prices');
+  const row = (n, ...p) => '| ' + [n, ...p.map(x => '$' + x + ' / MTok')].join(' | ') + ' |';
+  const md = [row('Claude Opus 5.6', 4, 5, 8, '0.20', 20), row('Claude Opus 5', 5, 6.25, 10, 0.5, 25), row('Claude Sonnet 5', 2, 2.5, 4, 0.2, 10), row('Claude Fable 5', 10, 12.5, 20, 1, 50), row('Claude Haiku 4.5', 1, 1.25, 2, 0.1, 5), row('Claude Haiku 4.5 (for prompts over 100,000 tokens)', 5, 6, 7, 1, 9), '### Fast mode pricing', row('Claude Opus 5.6', 8, 40)].join('\n');
+  const p = parse(md);
+  assert.deepEqual(p.models['opus-5-6'], [4, 5, 8, 0.2, 20]); assert.equal(p.long['haiku-4-5'].over, 100000); assert.equal(p.fast['opus-5-6'], 2);
+  assert.throws(() => parse('nothing here'));
+});
+test('a hook script is described by its opening comment', () => {
+  assert.equal(require('../lib/setup').describe('#!/usr/bin/env node\n// Stops big\n// messages.\nconst a = 1; // no'), 'Stops big messages.');
+});
+test('the usage status line saves the percentages and shows them', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), run = input => spawnSync(process.execPath, [path.join(__dirname, '..', 'hooks', 'usage.js')], { input, env: { ...process.env, LIFECYCLE_DATA: dir }, encoding: 'utf8' });
+  assert.equal(run(JSON.stringify({ rate_limits: { five_hour: { used_percentage: 23.4, resets_at: 2e9 }, seven_day: { used_percentage: 41, resets_at: 2e9 } } })).stdout.trim(), '5-hour 23% · week 41%');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'limits.json'))).five_hour.resets, 2e12);
+  assert.equal(run('{}').stdout, ''); assert.equal(run('bad').status, 0);
+});
+test('the usage status line is only added when asked, never over an existing one', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), f = path.join(dir, 's.json'), run = (...a) => execFileSync(process.execPath, [path.join(__dirname, '..', 'install-hooks.js'), ...a], { env: { ...process.env, CLAUDE_SETTINGS: f }, encoding: 'utf8' }), read = () => JSON.parse(fs.readFileSync(f));
+  fs.writeFileSync(f, '{}'); run(); assert.equal(read().statusLine, undefined);
+  run('--usage'); assert.match(read().statusLine.command, /usage\.js/); run('--remove'); assert.deepEqual(read(), {});
+  fs.writeFileSync(f, JSON.stringify({ statusLine: { type: 'command', command: 'mine' } })); run('--usage'); assert.equal(read().statusLine.command, 'mine');
+});
+test('opening a file never runs it, and only real local paths are found', { skip: process.platform !== 'win32' }, () => {
+  const { locate, kindOf, plan } = require('../lib/open'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life open-')), put = (n, b) => { const f = path.join(dir, n); fs.writeFileSync(f, b); return f; };
+  for (const n of ['a.js', 'b.bat', 'c.ps1', 'd.vbs', 'e.html']) assert.match(plan(put(n, 'text'), 'open').cmd, /(Code|notepad)\.exe$/i, n);
+  for (const n of ['x.exe', 'x.lnk', 'x.docm']) assert.match(plan(put(n, Buffer.from([77, 90, 0, 1])), 'open').args[0], /^\/select,"/, n);
+  assert.deepEqual(plan(put('p.png', Buffer.from([1, 0])), 'open').args, ['"' + path.join(dir, 'p.png') + '"']);
+  assert.match(plan(path.join(dir, 'a.js'), 'folder').args[0], /^\/select,"/);
+  assert.equal(kindOf(dir, 'a.js'), 'file'); assert.equal(kindOf(dir, '.'), 'folder'); assert.equal(kindOf(dir, 'none.js'), null);
+  for (const p of ['\\\\host\\share\\a.js', '//host/a.js', '*.js', 'a"b', '']) assert.equal(locate(dir, p), null, p);
+  assert.equal(locate(undefined, 'a.js'), null);
+});
+test('the setup check names the app Claude Code runs in', () => {
+  const { placeOf, connector, isLocal } = require('../lib/detect'), tree = (...n) => new Map(n.map((name, i) => [i + 1, { name, parent: i + 2 }]));
+  assert.deepEqual(placeOf(1, tree('claude', 'powershell', 'WindowsTerminal', 'explorer')), { app: 'Windows Terminal', shell: 'PowerShell', wrapped: undefined });
+  assert.equal(placeOf(1, tree('claude', 'zsh', 'Code Helper (Plugin)', 'Code')).app, 'VS Code');
+  assert.equal(placeOf(1, tree('claude', 'node'), 'claude-vscode').app, 'VS Code extension');
+  assert.equal(placeOf(1, tree('claude', 'headroom', 'bash', 'gnome-terminal-server')).wrapped, 'Headroom');
+  assert.equal(connector(new Map(), 'claude_ai_Notion').where, 'cloud'); assert.equal(connector(new Map(), 'odd').where, 'unknown');
+  assert.ok(isLocal('127.0.0.1')); assert.ok(!isLocal('127.0.0.1.evil.example'));
+});
+test('the setup check finds a proxy and gives away no secrets', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'life-')), web = require('http').createServer((q, r) => { r.setHeader('Content-Type', 'application/json'); r.end(q.url === '/health' ? '{"service":"headroom-proxy","status":"healthy","version":"9.9"}' : '{}'); });
+  await new Promise(ok => web.listen(0, '127.0.0.1', ok)); const at = '127.0.0.1:' + web.address().port;
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_BASE_URL: 'http://me:hunter2@' + at, ANTHROPIC_AUTH_TOKEN: 'sk-secret' }, hooks: { PreToolUse: [{ hooks: [{ type: 'command', command: 'rtk hook claude --key abc123' }] }] } }));
+  fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ mcpServers: { far: { url: 'https://mcp.example.com/x?key=abc123' }, near: { command: 'npx', env: { K: 'abc123' } } } }));
+  const out = await new Promise(ok => require('child_process').execFile(process.execPath, ['-e', "require('./lib/detect').detect().then(d=>console.log(JSON.stringify({...d,mcp:[...d.mcp]})))"], { cwd: path.join(__dirname, '..'), env: { ...process.env, CLAUDE_CONFIG_DIR: dir }, encoding: 'utf8' }, (e, o) => ok(o)));
+  web.close(); const d = JSON.parse(out);
+  assert.equal(d.proxy.name, 'Headroom'); assert.equal(d.proxy.host, at); assert.equal(d.tools.find(t => t.name === 'RTK').state, 'in use');
+  assert.deepEqual(d.mcp.map(m => m[1].where), ['cloud', 'local']); assert.doesNotMatch(out, /hunter2|sk-secret|abc123/);
+});
+test('steps become traffic to the right place', () => {
+  const { placeOf, traffic } = require('../lib/live'), tool = (tool, x) => placeOf({ kind: 'tool', stage: 'tools', tool, ...x });
+  assert.equal(tool('Read', { files: [{ path: 'a/b.js' }] }).text, 'Reading b.js'); assert.equal(tool('Bash').to, 'shell'); assert.equal(tool('mcp__x_y__do_it').server, 'x_y'); assert.equal(tool('WebFetch', { detail: 'https://a.example/x?q=1' }).text, 'Fetching a.example');
+  const t = traffic({ events: [{ id: 1, kind: 'request', status: 'waiting', ts: 0 }, { id: 2, kind: 'tool', tool: 'Bash', status: 'done', ts: 0, ms: 5 }, { id: 3, kind: 'tool', tool: 'Bash', status: 'done', ts: 99000, ms: 5 }] }, true, 1e5);
+  assert.deepEqual([t.active.map(a => a.id), t.recent.map(a => a.id)], [['1'], ['3']]);
+});
+test('the token count drops when a compaction finishes, not when it starts', () => {
+  const compact = { type: 'system', subtype: 'compact_boundary', uuid: 'c1', timestamp: at(8) }, hook = [{ hook_event_name: 'PreCompact', ts: Date.parse(at(7)), trigger: 'auto' }];
+  const find = (rows, hooks, label) => derive(rows, hooks).turns.flatMap(t => t.events).find(e => e.label === label);
+  const started = find([...log, ...rest], hook, 'Compaction started');
+  if (started) assert.ok(started.ctx > 0);
+  assert.equal(find([...log, ...rest, compact], [], 'Conversation compacted').ctx, 0);
+});
+test('hosts are placed on this computer, your network or the internet', async () => {
+  const { whereIs } = require('../lib/detect'), own = Object.values(os.networkInterfaces()).flat().find(n => n.family === 'IPv4' && !n.internal)?.address;
+  const want = { localhost: 'local', '127.0.0.1': 'local', '[::1]': 'local', '10.0.0.254': 'network', '192.168.77.9': 'network', '172.20.1.1': 'network', '172.32.0.1': 'cloud', '8.8.8.8': 'cloud', ...(own ? { [own]: 'local' } : {}) };
+  for (const [h, w] of Object.entries(want)) assert.equal(await whereIs(h), w, h);
+});
+test('the map keeps the newest finished steps for each place', () => {
+  const { history } = require('../lib/live'), step = (id, x) => ({ id, kind: 'tool', stage: 'tools', tool: 'Bash', status: 'done', ts: id, input: '{"command":"npm test"}', detail: 'Run tests', ...x });
+  const l = history([{ n: 1, events: [step(1), step(2), step(3, { tool: 'Read', input: '{', files: [{ path: 'a/b.js' }] })] }, { n: 2, events: [step(4), step(5, { status: 'running' })] }], 2);
+  assert.deepEqual(l.map(s => [s.id, s.turn, s.to]), [[4, 2, 'shell'], [3, 1, 'files'], [2, 1, 'shell']]);
+  assert.equal(l[0].cmd, 'npm test'); assert.equal(l[1].cmd, '');
+});
