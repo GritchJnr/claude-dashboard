@@ -1,6 +1,6 @@
 // Prompt lifecycle dashboard. Reads Claude Code's logs; never writes to them.
 const http = require('http'), fs = require('fs'), path = require('path'), os = require('os');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const { derive, slim, imagesOf } = require('./lib/parse'), cost = require('./lib/cost'), prices = require('./update-prices'), setup = require('./lib/setup'), opener = require('./lib/open'), detect = require('./lib/detect'), { traffic, history } = require('./lib/live');
 const PORT = Number(process.env.PORT) || 4517;
 const CLAUDE = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
@@ -262,6 +262,15 @@ async function upkeep() {
   if (Date.now() - pricesAt > 864e5) { pricesAt = Date.now() - 864e5 + 3600e3; try { await prices.update(); pricesAt = Date.now(); cost.reload(); spent.clear(); } catch (e) { console.error('Prices not updated: ' + e.message); } }
   if (!scanning && Date.now() - (stat(USAGE)?.mtimeMs || 0) > 180e3) { scanning = true; spawn(process.execPath, [path.join(__dirname, 'scan.js')], { stdio: ['ignore', 'ignore', 'inherit'], windowsHide: true }).on('close', () => { scanning = false; }).on('error', () => { scanning = false; }); }
 }
+// Finding savings reads every recent log, so it runs apart from the server, once at a time for each period.
+const saves = new Map();
+function savings(days) {
+  const old = saves.get(days);
+  if (old && Date.now() - old.at < 120e3) return old.job;
+  const job = new Promise((ok, no) => execFile(process.execPath, [path.join(__dirname, 'savings.js'), String(days), '--json'], { windowsHide: true, timeout: 120e3, maxBuffer: 32e6 }, (e, text) => { if (e) return no(e); try { ok(JSON.parse(text)); } catch (x) { no(x); } }));
+  job.catch(() => saves.delete(days)); saves.set(days, { at: Date.now(), job });
+  return job;
+}
 function money() {
   upkeep();
   let u = {}; try { u = JSON.parse(fs.readFileSync(USAGE, 'utf8')); } catch { /* still counting */ }
@@ -269,7 +278,7 @@ function money() {
 }
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
-const PAGES = { '/': 'index.html', '/app.js': 'app.js', '/journey.js': 'journey.js', '/stats.js': 'stats.js', '/space.js': 'space.js', '/map.js': 'map.js', '/style.css': 'style.css' };
+const PAGES = { '/': 'index.html', '/app.js': 'app.js', '/journey.js': 'journey.js', '/stats.js': 'stats.js', '/space.js': 'space.js', '/map.js': 'map.js', '/savings.js': 'savings.js', '/style.css': 'style.css' };
 const server = http.createServer((req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'");
@@ -305,6 +314,7 @@ const server = http.createServer((req, res) => {
     if (u.pathname === '/api/rates') return getRates().then(r => json({ ...r, ...money() }));
     if (u.pathname === '/api/live') return live(u.searchParams.has('log')).then(json, e => { console.error(e); json({ error: 'Could not read the open sessions' }, 500); });
     if (u.pathname === '/api/setup') return setupNow(u.searchParams.has('fresh')).then(d => (d ? json({ ...d, origin: undefined, mcp: [...d.mcp].map(([id, m]) => ({ id, ...m })), running: d.running.map(({ pid, cwd, ...r }) => r) }) : json({ error: 'Could not check the setup' }, 500)));
+    if (u.pathname === '/api/savings') return savings(u.searchParams.get('days') === '7' ? 7 : 30).then(json, e => { console.error(e.message); json({ error: 'Could not work out the savings' }, 500); });
     if (u.pathname === '/api/limits') return json(limits());
     if (u.pathname === '/api/stats') { const x = find(u.searchParams.get('session')); return x ? json({ ...stats(x), usage: money() }) : json({ error: 'Session not found' }, 404); }
     if (u.pathname === '/api/hooks') { const x = find(u.searchParams.get('session')); return json(x ? setup.hooks(load(x).cwd) : []); }
@@ -348,4 +358,4 @@ if (require.main === module) {
   server.on('error', e => { console.error(e.code === 'EADDRINUSE' ? `Port ${PORT} is in use. The dashboard may already be running: http://localhost:${PORT}` : e.message); process.exit(1); });
   server.listen(PORT, '127.0.0.1', () => console.log(`Prompt lifecycle dashboard: http://localhost:${PORT}`));
 }
-module.exports = { sessions, view, load };
+module.exports = { sessions, view, load, records };

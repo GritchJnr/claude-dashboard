@@ -106,6 +106,13 @@ Cost, tokens, tools and your most expensive prompts for a session, then your use
 
 ![Session stats](docs/stats.png)
 
+### Savings
+Click **💡 Savings** for a ranked list of where tokens and money could be saved over the last 7 or 30 days: long conversations, long command output, large files, returning after the cache has expired, subagents on expensive models, and connected tools or plugins you never use. Each one shows an estimate, what to do, and the steps behind it. Click a step to open it in the journey.
+
+![Where tokens could be saved](docs/savings.png)
+
+It uses fixed rules on your own logs, so it costs no tokens. The estimates overlap, so don't add them together. It can see what something cost, but not whether it was worth it. For the same list in the terminal, run `node savings.js`.
+
 ### Details
 Everything as a list: each stage, each request and what filled it, and the files used. You can also look inside a subagent's separate conversation.
 
@@ -156,6 +163,7 @@ flowchart LR
 | `lib/` | Reading logs, costs, live traffic, setup detection |
 | `hooks/` | The scripts Claude Code runs, if you add them |
 | `install-hooks.js` | Adds or removes the hooks and status line |
+| `savings.js` | The savings list, in the terminal |
 | `check-setup.js` | The setup check, in the terminal |
 | `demo.js` | The dashboard with made-up sessions |
 | `data/` | Made on your computer. Not part of the project |

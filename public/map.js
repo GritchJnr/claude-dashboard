@@ -1,5 +1,13 @@
 'use strict';
 // The map: where each part of the work is hosted, and the traffic between them right now, for every open session.
+// Opens one step of a session in the journey.
+async function goStep(session, a) {
+  setFollow(false); S.replay = false; setView('journey');
+  await open(session, { agent: a.agent || '', turn: a.turn || 0 });
+  if (a.sub || !S.data) return;
+  const id = a.step || a.id, i = J.list.findIndex(x => x.items?.some(e => e.id === id)); if (i < 0) return;
+  travel(i); S.sel = id; S.stage = null; render();
+}
 const Atlas = (() => {
   const NS = 'http://www.w3.org/2000/svg', cards = {}, lines = new Map(), seen = new Set(), quiet = matchMedia('(prefers-reduced-motion: reduce)');
   let root, svg, data = null, setup = null, timer = 0, raf = 0, packets = [], last = 0, first = true, beat = 0, setupAt = 0, node = '', side, held = false;
@@ -95,13 +103,7 @@ const Atlas = (() => {
     if (tool) return tool.state === 'in use' && (tool.via === 'hook' ? at === 'shell' : tool.via === 'mcp' && (a.server || '').toLowerCase().includes(tool.name.toLowerCase()));
     return id === 'm-' + at;
   }
-  async function toStep(s, a) {
-    setFollow(false); S.replay = false; setView('journey');
-    await open(s.id, { turn: a.turn || 0 });
-    if (a.sub || !S.data) return;
-    const i = J.list.findIndex(x => x.items?.some(e => e.id === a.id)); if (i < 0) return;
-    travel(i); S.sel = a.id; S.stage = null; render();
-  }
+  const toStep = (s, a) => goStep(s.id, a);
   function item(s, a, now) {
     const text = now ? a.text : a.text.replace(/^\w+/, w => PAST[w] || w).replace('Subagent working', 'Subagent finished');
     const time = now ? (a.ts ? h('span', { class: 'mfor', 'data-from': a.ts }) : null) : [clock(a.ts), a.ms ? dur(a.ms) : ''].filter(Boolean).join(' · ');

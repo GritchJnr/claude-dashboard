@@ -37,18 +37,18 @@ class Session {
       this.log({ type: 'api-request-shape', shapeHash: 'shape', shape: { system: [{ type: 'text', text: filler('You are Claude Code. (Made-up text for the demo.)', 14000) }], tools: TOOLS } });
       const guide = filler(`# ${this.folder}\nUse small functions. Run the tests before finishing.`, 2600);
       this.note('instructions', guide, { files: [{ path: `${this.cwd}/CLAUDE.md`, type: 'Project', content: guide }] });
-      this.note('environment', filler('Working folder and system details.', 700)); this.note('skill_listing', filler('- release-notes: write release notes', 2400), { skillCount: 6 });
+      this.note('environment', filler('Working folder and system details.', 700)); this.note('skill_listing', filler('- design-kit:palette: choose colours for a page\n- release-notes: write release notes', 6400), { skillCount: 6 });
       this.ctx = 13000;
     }
     await this.wait(700);
     for (const [i, r] of p.rounds.entries()) {
       const id = uid('r'), last = i === p.rounds.length - 1;
       this.log({ type: 'api-request', id, shapeHash: 'shape', querySource: 'repl_main_thread', params: { model: 'claude-opus-5-6', output_config: { effort: 'medium' } } });
-      const added = Math.round(this.added / 3.6) + (i || !first ? 0 : 13000), before = i || !first ? this.ctx : 0; this.added = 0;
+      const added = Math.round(this.added / 3.6) + (i || !first ? 0 : 13000), before = i || !first ? this.ctx : 0, lost = p.after && !i ? before : 0; this.added = 0;
       await this.wait(r.wait || 2200);
       const output = 160 + (r.think || '').length + (r.say || '').length + (r.tools || []).length * 110;
       const say = content => this.log({ type: 'assistant', uuid: uid('b'), requestRef: id, thinkingDurationMs: content.type === 'thinking' ? 1800 : undefined,
-        message: { model: 'claude-opus-5-6', role: 'assistant', stop_reason: last ? 'end_turn' : 'tool_use', usage: { input_tokens: 4, cache_read_input_tokens: before, cache_creation_input_tokens: added, output_tokens: output }, content: [content] } });
+        message: { model: 'claude-opus-5-6', role: 'assistant', stop_reason: last ? 'end_turn' : 'tool_use', usage: { input_tokens: 4, cache_read_input_tokens: before - lost, cache_creation_input_tokens: added + lost, output_tokens: output }, content: [content] } });
       if (r.think) { say({ type: 'thinking', thinking: r.think }); await this.wait(900); }
       if (r.say) { say({ type: 'text', text: r.say }); await this.wait(500); }
       this.ctx = before + added + output;
@@ -92,7 +92,12 @@ const DOCS = [
 const WEATHER = [
   { ask: 'Why is the forecast endpoint slow?', rounds: [
     { think: 'Look at the handler, then time it.', tools: [['Read', api('src/forecast.py'), code('forecast.py', 6100), 700], ['Bash', { command: 'python bench.py', description: 'Time the forecast endpoint' }, filler('forecast: 840 ms, of which 790 ms is the upstream call', 700), 2100]] },
+    { think: 'I should see how often the same place is asked for.', tools: [['Bash', { command: 'cat logs/requests.log', description: 'Look through the request log' }, filler('GET /forecast?place=leeds 200 840ms', 52000), 1200], ['Read', api('src/provider.py'), code('provider.py', 21000), 800]] },
+    { tools: [['Grep', { pattern: 'cache', path: '/home/demo/weather-api' }, 'No matches found', 500]] },
     { say: 'Nearly all of the 840 ms is spent waiting for the weather provider. The same place is often asked for twice in a minute, so a short cache would help most.' }] },
+  { after: 95 * 6e4, ask: 'Add that cache, for one minute.', rounds: [
+    { tools: [['Edit', { ...api('src/forecast.py'), old_string: 'fetch', new_string: 'cached(60)' }, 'The file has been updated.', 700], ['Bash', { command: 'pytest', description: 'Run every test' }, filler('passed', 900), 2400]] },
+    { say: 'Added. Repeat requests within a minute now take about 5 ms. All the tests pass.' }] },
 ];
 
 // Stands in for a compression proxy, so the map has one to show. It carries no traffic.
@@ -115,8 +120,8 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) try { process.on(s,
   const now = Date.now(); json(path.join(DATA, 'limits.json'), { at: now, five_hour: { used: 42, resets: now + 2.4 * 36e5 }, seven_day: { used: 18, resets: now + 4 * 864e5 } });
   const a = new Session('demo-storefront', 'storefront', 'Fix the basket total', 'claude-vscode'), b = new Session('demo-docs-site', 'docs-site', 'Refresh the install guide', 'claude-jetbrains'), c = new Session('demo-weather-api', 'weather-api', 'Speed up the forecast', 'claude-vscode');
   all = [a, b, c];
-  const past = async (s, list, ago) => { s.clock = now - ago; for (const p of list) { await s.play(p); s.clock += 40e3; } s.state('idle'); };
-  await past(c, WEATHER, 50 * 6e4); await past(b, DOCS, 30 * 6e4); await past(a, SHOP, 12 * 6e4);
+  const past = async (s, list, ago) => { s.clock = now - ago; for (const p of list) { s.clock += p.after || 0; await s.play(p); s.clock += 40e3; } s.state('idle'); };
+  await past(c, WEATHER, 170 * 6e4); await past(b, DOCS, 30 * 6e4); await past(a, SHOP, 12 * 6e4);
   // Only what the server needs is passed on, so nothing from your own setup shows up.
   const env = { CLAUDE_CONFIG_DIR: CLAUDE, LIFECYCLE_DATA: DATA, PORT: String(PORT), PATH: WIN ? [`${process.env.SystemRoot}\\System32`, `${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0`].join(';') : '/usr/bin:/bin' };
   for (const k of ['SystemRoot', 'TEMP', 'TMP', 'TMPDIR', 'USERPROFILE', 'HOME', 'LANG']) if (process.env[k]) env[k] = process.env[k];

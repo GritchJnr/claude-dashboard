@@ -141,6 +141,17 @@ test('hosts are placed on this computer, your network or the internet', async ()
   const want = { localhost: 'local', '127.0.0.1': 'local', '[::1]': 'local', '10.0.0.254': 'network', '192.168.77.9': 'network', '172.20.1.1': 'network', '172.32.0.1': 'cloud', '8.8.8.8': 'cloud', ...(own ? { [own]: 'local' } : {}) };
   for (const [h, w] of Object.entries(want)) assert.equal(await whereIs(h), w, h);
 });
+test('savings price what a result cost until compaction, and name idle tools and plugins', () => {
+  const { analyse, pluginsIn } = require('../lib/savings');
+  assert.deepEqual([...pluginsIn('Skills:\n- a:one: x\n- plain: y\n- a:two: z')], [['a', 22]]);
+  const now = Date.now(), req = (id, ts, x = {}) => ({ id, kind: 'request', ts, model: 'claude-sonnet-5-6', input: 50000, usage: { cached: 1000, saved: 1000, fresh: 0, saved5: 0 }, bill: { read: 1, write: 2, output: 0, total: 3 }, tools: [{ name: 'mcp__idle__x', chars: 10 }, { name: 'Read', chars: 10 }], split: { tools: 200 }, ...x });
+  const events = [req('r1', now), { id: 't1', kind: 'tool', tool: 'Bash', status: 'done', ts: now + 1, end: now + 2, size: 3000, detail: 'build' }, req('r2', now + 3), req('r3', now + 4), { id: 'c', kind: 'compact', cleared: true, ts: now + 5 }, req('r4', now + 6)];
+  const conv = { session: 's', title: 'T', turns: [{ n: 1, start: now, title: 'hi', events }], lists: [{ ts: now - 1, text: '- spare:skill: ' + 'words '.repeat(40) }] };
+  const r = analyse([conv, { ...conv }], now - 1000), by = Object.fromEntries(r.findings.map(f => [f.kind, f]));
+  assert.equal(r.requests, 4); assert.equal(r.cost, 12);                                  // the repeated session counts once
+  assert.ok(Math.abs(by.output.saving - 1000 * (0.002 + 0.001)) < 1e-9);                  // saved once, read once, then compacted
+  assert.equal(by.tools.items[0].label, 'idle'); assert.equal(by.plugins.items[0].label, 'spare');
+});
 test('the map keeps the newest finished steps for each place', () => {
   const { history } = require('../lib/live'), step = (id, x) => ({ id, kind: 'tool', stage: 'tools', tool: 'Bash', status: 'done', ts: id, input: '{"command":"npm test"}', detail: 'Run tests', ...x });
   const l = history([{ n: 1, events: [step(1), step(2), step(3, { tool: 'Read', input: '{', files: [{ path: 'a/b.js' }] })] }, { n: 2, events: [step(4), step(5, { status: 'running' })] }], 2);
